@@ -1,0 +1,13 @@
+.blood/
+.blood-db/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+*.res
+*.log
+*.tmp
+/blood_browser

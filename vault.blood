@@ -1,0 +1,59 @@
+namespace blood_browser
+
+/// A saved login / autofill credential entry stored by Blood Browser.
+@derive(std.Json)
+pub struct VaultEntry {
+    pub site: str
+    pub username: str
+    pub password_hint: str
+    pub updated_s: i64
+}
+
+@derive(std.Json)
+pub struct BrowserVault {
+    pub entries: Vec<VaultEntry>
+}
+
+pub fn BrowserVault.new() -> BrowserVault {
+    BrowserVault { entries: [] }
+}
+
+priv fn BrowserVault.upsert(mut v: BrowserVault, site: str, username: str, password_hint: str, ts: i64) {
+    let host = extract_host(site)
+    for i in 0u64..v.entries.len() {
+        if v.entries[i].site == host && v.entries[i].username == username {
+            v.entries[i].password_hint = password_hint.clone()
+            v.entries[i].updated_s = ts
+            return
+        }
+    }
+    v.entries.push(VaultEntry {
+        site: move host,
+        username: username.clone(),
+        password_hint: password_hint.clone(),
+        updated_s: ts,
+    })
+}
+
+priv fn BrowserVault.remove(mut v: BrowserVault, idx: u64) -> bool {
+    if idx < v.entries.len() {
+        let _ = v.entries.remove(idx) catch { NotFound => return false }
+        return true
+    }
+    false
+}
+
+pub fn BrowserVault.count(v: BrowserVault) -> u64 {
+    v.entries.len()
+}
+
+test "vault upserts and removes entries cleanly" {
+    let v = BrowserVault.new()
+    v.upsert("https://github.com/login", "dev", "••••", 100)
+    assert v.count() == 1
+    v.upsert("https://github.com/settings", "dev", "••••••", 200)
+    assert v.count() == 1
+    assert v.entries[0].updated_s == 200
+    assert v.remove(0)
+    assert v.count() == 0
+}

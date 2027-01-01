@@ -1,0 +1,130 @@
+namespace blood_browser
+
+/// A built-in or user-installed browser add-on / extension.
+@derive(std.Json)
+pub struct Addon {
+    pub id: str
+    pub name: str
+    pub version: str
+    pub author: str
+    pub description: str
+    pub enabled: bool
+    pub permissions: str
+    pub actions_count: u64
+}
+
+pub struct AddonManager {
+    pub items: Vec<Addon>
+}
+
+pub fn AddonManager.default_bundle() -> AddonManager {
+        let items: Vec<Addon> = []
+        items.push(Addon {
+            id: "ad-shield-pro",
+            name: "Ad & Tracker Shield Pro",
+            version: "1.0.0",
+            author: "Blood Core",
+            description: "Blocks ads, trackers, telemetry, and strips tracking URL parameters.",
+            enabled: true,
+            permissions: "webRequest, urlFilter",
+            actions_count: 0,
+        })
+        items.push(Addon {
+            id: "dark-reader",
+            name: "NightOwl Dark Theme",
+            version: "1.0.0",
+            author: "Blood Core",
+            description: "Applies high-contrast dark surface styling to all rendered pages.",
+            enabled: true,
+            permissions: "pageStyle",
+            actions_count: 0,
+        })
+        items.push(Addon {
+            id: "https-everywhere",
+            name: "HTTPS-Only Enforcer",
+            version: "1.0.0",
+            author: "Blood Core",
+            description: "Automatically upgrades insecure http:// requests to https://.",
+            enabled: true,
+            permissions: "navigation",
+            actions_count: 0,
+        })
+        items.push(Addon {
+            id: "cookie-guard",
+            name: "Cookie & Consent Guard",
+            version: "1.0.0",
+            author: "Blood Core",
+            description: "Blocks third-party cookies and suppresses tracking consent banners.",
+            enabled: true,
+            permissions: "cookies, domFilter",
+            actions_count: 0,
+        })
+        items.push(Addon {
+            id: "json-lens",
+            name: "JSON Lens Formatter",
+            version: "1.0.0",
+            author: "Blood Core",
+            description: "Pretty-prints raw JSON API responses in the browser viewport.",
+            enabled: true,
+            permissions: "contentTransform",
+            actions_count: 0,
+        })
+        items.push(Addon {
+            id: "speed-reader",
+            name: "Speed Reader Mode",
+            version: "1.0.0",
+            author: "Blood Core",
+            description: "Strips page clutter and extracts clean typography for reading.",
+            enabled: true,
+            permissions: "domRead",
+            actions_count: 0,
+        })
+        AddonManager { items: move items }
+    }
+
+pub fn AddonManager.is_enabled(m: AddonManager, id: str) -> bool {
+    for i in 0u64..m.items.len() {
+        if m.items[i].id == id {
+            return m.items[i].enabled
+        }
+    }
+    false
+}
+
+pub fn AddonManager.toggle(mut m: AddonManager, id: str) -> bool {
+    for i in 0u64..m.items.len() {
+        if m.items[i].id == id {
+            m.items[i].enabled = !m.items[i].enabled
+            return m.items[i].enabled
+        }
+    }
+    false
+}
+
+pub fn AddonManager.record_action(mut m: AddonManager, id: str) {
+    for i in 0u64..m.items.len() {
+        if m.items[i].id == id {
+            m.items[i].actions_count += 1
+            return
+        }
+    }
+}
+
+pub fn AddonManager.enabled_count(m: AddonManager) -> u64 {
+    let c: u64 = 0
+    for i in 0u64..m.items.len() {
+        if m.items[i].enabled {
+            c += 1
+        }
+    }
+    c
+}
+
+test "addon manager toggles and counts enabled extensions" {
+    let mgr = AddonManager.default_bundle()
+    assert mgr.enabled_count() == 6
+    assert mgr.is_enabled("dark-reader")
+    assert !mgr.toggle("dark-reader")
+    assert !mgr.is_enabled("dark-reader")
+    assert mgr.enabled_count() == 5
+}

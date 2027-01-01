@@ -1,0 +1,290 @@
+namespace blood_browser
+
+/// Result of inspecting a URL against the Ad & Tracker Shield.
+@derive(Copy, Eq)
+pub enum BlockDecision {
+    Allow
+    BlockAd
+    BlockTracker
+}
+
+/// Statistics and configuration for the built-in ad & tracker blocker.
+pub struct AdBlocker {
+    pub enabled: bool
+    pub strip_tracking_params: bool
+    pub ads_blocked: u64
+    pub trackers_blocked: u64
+    pub params_stripped: u64
+    pub custom_blocked_hosts: Vec<str>
+    pub allowlisted_hosts: Vec<str>
+}
+
+pub fn AdBlocker.new() -> AdBlocker {
+        AdBlocker {
+            enabled: true,
+            strip_tracking_params: true,
+            ads_blocked: 0,
+            trackers_blocked: 0,
+            params_stripped: 0,
+            custom_blocked_hosts: [],
+            allowlisted_hosts: [],
+        }
+    }
+
+pub fn AdBlocker.total_blocked(b: AdBlocker) -> u64 {
+    b.ads_blocked + b.trackers_blocked
+}
+
+pub fn AdBlocker.is_allowlisted(b: AdBlocker, host: str) -> bool {
+    let low = std.text.ascii_lower_str(host)
+    for i in 0u64..b.allowlisted_hosts.len() {
+        if low == b.allowlisted_hosts[i] {
+            return true
+        }
+    }
+    false
+}
+
+pub fn AdBlocker.allow_host(mut b: AdBlocker, host: str) {
+    let low = std.text.ascii_lower_str(host)
+    if !b.is_allowlisted(low) {
+        b.allowlisted_hosts.push(move low)
+    }
+}
+
+pub fn AdBlocker.block_host(mut b: AdBlocker, host: str) {
+    let low = std.text.ascii_lower_str(host)
+    b.custom_blocked_hosts.push(move low)
+}
+
+pub fn AdBlocker.check_url(mut b: AdBlocker, url: str) -> BlockDecision {
+    if !b.enabled {
+        return BlockDecision.Allow
+    }
+    let low = std.text.ascii_lower_str(url)
+    let host = extract_host(low)
+    if b.is_allowlisted(host) {
+        return BlockDecision.Allow
+    }
+
+    for i in 0u64..b.custom_blocked_hosts.len() {
+        if host_matches(host, b.custom_blocked_hosts[i]) {
+            b.ads_blocked += 1
+            return BlockDecision.BlockAd
+        }
+    }
+
+    if is_ad_host(host) || has_ad_path(low) {
+        b.ads_blocked += 1
+        return BlockDecision.BlockAd
+    }
+
+    if is_tracker_host(host) || has_tracker_path(low) {
+        b.trackers_blocked += 1
+        return BlockDecision.BlockTracker
+    }
+
+    BlockDecision.Allow
+}
+
+pub fn AdBlocker.clean_url(mut b: AdBlocker, url: str) -> str {
+    if !b.strip_tracking_params {
+        return url.clone()
+    }
+    let q_idx = url.find("?") catch { NotFound => return url.clone() }
+    let hash_idx = url.find("#") catch { NotFound => url.len() }
+    // Ignore '?' that only appears inside the URL fragment
+    if q_idx > hash_idx {
+        return url.clone()
+    }
+    let base: view str = url[0..q_idx]
+    let fragment = if hash_idx < url.len() { url[hash_idx..].clone() } else { "" }
+    let query_end = if hash_idx < url.len() { hash_idx } else { url.len() }
+    let query = url[(q_idx + 1)..query_end].clone()
+    if query.is_empty() {
+        return url.clone()
+    }
+
+    let parts = query.split("&")
+    let kept: Vec<str> = []
+    let stripped: u64 = 0
+    for i in 0u64..parts.len() {
+        let p = parts[i]
+        if p.is_empty() {
+            continue
+        }
+        let eq = p.find("=") catch { NotFound => p.len() }
+        let key_slice = p[0..eq].clone()
+        let key = std.text.ascii_lower_str(key_slice)
+        if is_tracking_param(key) {
+            stripped += 1
+        } else {
+            kept.push(p.clone())
+        }
+    }
+
+    if stripped == 0 {
+        return url.clone()
+    }
+    b.params_stripped += stripped
+    let out = base.to_owned()
+    if !kept.is_empty() {
+        out.push("?")
+        out.push(std.text.join(kept, "&"))
+    }
+    if !fragment.is_empty() {
+        out.push(fragment)
+    }
+    move out
+}
+
+pub fn extract_host(url: str) -> str {
+    let start: u64 = 0
+    if (try url.find("://")) is .Ok(pos) {
+        start = pos + 3
+    }
+    let rest: view str = url[start..]
+    let end = rest.find("/") catch { NotFound => rest.len() }
+    let q_end = rest.find("?") catch { NotFound => rest.len() }
+    let h_end = rest.find("#") catch { NotFound => rest.len() }
+    let auth_end = end
+    if q_end < auth_end { auth_end = q_end }
+    if h_end < auth_end { auth_end = h_end }
+    let authority: view str = rest[0..auth_end]
+    // Strip optional userinfo@ prefix (prevents google.com@evil.com spoofing)
+    let at_pos = authority.find("@") catch { NotFound => authority.len() }
+    let host_port: view str = if at_pos < authority.len() { authority[(at_pos + 1)..] } else { authority }
+    let colon = host_port.find(":") catch { NotFound => host_port.len() }
+    let h = host_port[0..colon].clone()
+    std.text.ascii_lower_str(h)
+}
+
+priv fn host_matches(host: str, pattern: str) -> bool {
+    if host == pattern {
+        return true
+    }
+    let suffix = "."
+    suffix.push(pattern)
+    host.ends_with(suffix)
+}
+
+priv fn is_ad_host(host: str) -> bool {
+    let domains = [
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "adservice.google.com",
+        "adnxs.com",
+        "criteo.com",
+        "outbrain.com",
+        "taboola.com",
+        "amazon-adsystem.com",
+        "pubmatic.com",
+        "rubiconproject.com",
+        "openx.net",
+        "moatads.com",
+        "ads.yahoo.com",
+        "advertising.com",
+        "adroll.com",
+        "media.net",
+        "bidswitch.net",
+        "casalemedia.com",
+    ]
+    for i in 0u64..domains.len() {
+        if host_matches(host, domains[i]) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_tracker_host(host: str) -> bool {
+    let domains = [
+        "google-analytics.com",
+        "googletagmanager.com",
+        "connect.facebook.net",
+        "pixel.facebook.com",
+        "scorecardresearch.com",
+        "quantserve.com",
+        "hotjar.com",
+        "mixpanel.com",
+        "segment.io",
+        "api.segment.io",
+        "amplitude.com",
+        "clarity.ms",
+        "fullstory.com",
+        "newrelic.com",
+        "sentry.io",
+        "bugsnag.com",
+    ]
+    for i in 0u64..domains.len() {
+        if host_matches(host, domains[i]) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_ad_path(low_url: str) -> bool {
+    low_url.contains("/ads/")
+        || low_url.contains("/adserver")
+        || low_url.contains("/pagead/")
+        || low_url.contains("/api/stats/ads")
+        || low_url.contains("/get_midroll_info")
+        || low_url.contains("/ptracking")
+        || low_url.contains("banner_ad")
+}
+
+priv fn has_tracker_path(low_url: str) -> bool {
+    low_url.contains("/gtag/js")
+        || low_url.contains("analytics.js")
+        || low_url.contains("/pixel.")
+        || low_url.contains("/telemetry")
+        || low_url.contains("/beacon")
+        || low_url.contains("/api/stats/qoe")
+        || low_url.contains("/youtubei/v1/log_event")
+}
+
+priv fn is_tracking_param(key: str) -> bool {
+    if key.starts_with("utm_") {
+        return true
+    }
+    match key {
+        "fbclid" | "gclid" | "dclid" | "msclkid" | "yclid"
+        | "mc_cid" | "mc_eid" | "_ga" | "_gl" | "igshid" | "ref_src" => true,
+        _ => false,
+    }
+}
+
+test "ad blocker blocks ad and tracker hosts" {
+    let b = AdBlocker.new()
+    assert b.check_url("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js") == BlockDecision.BlockAd
+    assert b.check_url("https://www.google-analytics.com/analytics.js") == BlockDecision.BlockTracker
+    assert b.check_url("https://blood-lang.org/docs") == BlockDecision.Allow
+    assert b.total_blocked() == 2
+}
+
+test "ad blocker strips tracking query params" {
+    let b = AdBlocker.new()
+    let cleaned = b.clean_url("https://example.com/article?id=42&utm_source=x&fbclid=abc&page=2")
+    assert cleaned == "https://example.com/article?id=42&page=2"
+    assert b.params_stripped == 2
+    let empty_q = b.clean_url("https://example.com/?utm_medium=social")
+    assert empty_q == "https://example.com/"
+    let with_frag = b.clean_url("https://example.com/?utm_source=x&ok=1#section")
+    assert with_frag == "https://example.com/?ok=1#section"
+    let frag_only = b.clean_url("https://example.com/#s?utm_source=keep")
+    assert frag_only == "https://example.com/#s?utm_source=keep"
+}
+
+test "extract_host prevents query, fragment, and userinfo spoofing" {
+    assert extract_host("https://doubleclick.net?a=1") == "doubleclick.net"
+    assert extract_host("https://tracker.io#frag") == "tracker.io"
+    assert extract_host("https://google.com@evil.example:8443/path") == "evil.example"
+    let b = AdBlocker.new()
+    assert b.check_url("https://doubleclick.net?foo=bar") == BlockDecision.BlockAd
+    assert b.check_url("https://google.com@doubleclick.net/x") == BlockDecision.BlockAd
+    assert b.check_url("https://www.youtube.com/api/stats/ads?v=123") == BlockDecision.BlockAd
+    assert b.check_url("https://www.youtube.com/get_midroll_info?ei=abc") == BlockDecision.BlockAd
+    assert b.check_url("https://www.youtube.com/youtubei/v1/log_event") == BlockDecision.BlockTracker
+}

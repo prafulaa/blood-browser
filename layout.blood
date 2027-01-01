@@ -1,0 +1,71 @@
+namespace blood_browser
+
+/// A positioned visual box computed by the pure-Blood Layout Engine.
+pub struct LayoutBox {
+    pub x: i32
+    pub y: i32
+    pub w: i32
+    pub h: i32
+    pub kind: BlockKind
+    pub text: str
+    pub href: str
+}
+
+/// Computes deterministic vertical flow layout boxes for a page inside a viewport width.
+pub fn compute_layout(blocks: Vec<DocBlock>, viewport_w: i32, pad_x: i32) -> Vec<LayoutBox> {
+    let content_w = viewport_w - (pad_x * 2)
+    if content_w > 860 {
+        content_w = 860
+    }
+    if content_w < 120 {
+        content_w = 120
+    }
+    let start_x = (viewport_w - content_w) / 2
+    if start_x < 16 {
+        start_x = 16
+    }
+
+    let boxes: Vec<LayoutBox> = []
+    let cur_y: i32 = 24
+    for i in 0u64..blocks.len() {
+        let blk = blocks[i]
+        let line_h: i32 = match blk.kind {
+            BlockKind.Heading1 => 36,
+            BlockKind.Heading2 => 28,
+            BlockKind.Heading3 => 24,
+            BlockKind.Divider => 16,
+            _ => 22,
+        }
+        let approx_chars_per_line: i32 = match blk.kind {
+            BlockKind.Heading1 => content_w / 14,
+            BlockKind.Heading2 => content_w / 11,
+            _ => content_w / 8,
+        }
+        let cpl = if approx_chars_per_line < 16 { 16 } else { approx_chars_per_line }
+        let tlen = blk.text.len().to_i32()
+        let lines = (tlen / cpl) + 1
+        let h = if blk.kind == BlockKind.Divider { 12 } else { lines * line_h }
+
+        boxes.push(LayoutBox {
+            x: start_x,
+            y: cur_y,
+            w: content_w,
+            h: h,
+            kind: blk.kind,
+            text: blk.text.clone(),
+            href: blk.href.clone(),
+        })
+        cur_y += h + 10
+    }
+    move boxes
+}
+
+test "layout engine computes deterministic flow coordinates" {
+    let blks: Vec<DocBlock> = []
+    blks.push(DocBlock { kind: BlockKind.Heading1, text: "Hello Blood", href: "" })
+    blks.push(DocBlock { kind: BlockKind.Paragraph, text: "Pure Blood layout test paragraph.", href: "" })
+    let boxes = compute_layout(blks, 1280, 40)
+    assert boxes.len() == 2
+    assert boxes[1].y > boxes[0].y
+    assert boxes[0].w == 860
+}

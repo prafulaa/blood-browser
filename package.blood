@@ -1,0 +1,16 @@
+Package {
+    name: "blood_browser"
+    version: "0.1.0"
+    entry: "blood_browser.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Stdio]
+    ffi: .Some { value: Ffi {
+        symbols: ["blood_browser_*"]
+        windows: Link {
+            c_sources: ["native/win_browser.c"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE"]
+            libs: ["user32", "gdi32", "dwmapi", "winhttp", "shell32", "comctl32", "ole32"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    } }
+}

@@ -1,0 +1,389 @@
+namespace blood_browser
+
+/// A structured visual block produced by the Blood HTML/Reader engine.
+@derive(Copy, Eq)
+pub enum BlockKind {
+    Heading1
+    Heading2
+    Heading3
+    Paragraph
+    Link
+    ListItem
+    CodeBlock
+    Quote
+    Divider
+}
+
+pub struct DocBlock {
+    pub kind: BlockKind
+    pub text: str
+    pub href: str
+}
+
+pub struct ParsedPage {
+    pub title: str
+    pub description: str
+    pub blocks: Vec<DocBlock>
+    pub link_count: u64
+}
+
+/// Parses HTML (or plain text / JSON) into structured DocBlocks with clickable links.
+pub fn parse_html_document(raw: str, base_url: str) -> ParsedPage {
+    let trimmed = raw.trim()
+    if trimmed.starts_with("{") || trimmed.starts_with("[") {
+        return parse_json_view(trimmed, base_url)
+    }
+
+    let title = extract_tag_text(raw, "title")
+    if title.is_empty() {
+        title = extract_host(base_url)
+    }
+    if title.is_empty() {
+        title = "Untitled Page"
+    }
+
+    let blocks: Vec<DocBlock> = []
+    let link_count: u64 = 0
+
+    let body = extract_body_or_all(raw)
+    let body_low = std.text.ascii_lower_str(body)
+    let pos: u64 = 0
+    let len = body.len()
+    let current_text = std.bytes.Bytes.new()
+
+    while pos < len {
+        let ch = body.byte(pos)
+        if ch == '<' {
+            // Flush accumulated paragraph text before a block tag
+            flush_paragraph(mut current_text, mut blocks)
+
+            // Skip HTML comment
+            let rest: view str = body[pos..]
+            if rest.starts_with("<!--") {
+                if (try rest.find("-->")) is .Ok(end_c) {
+                    pos += end_c + 3
+                    continue
+                } else {
+                    break
+                }
+            }
+
+            let close_gt = body.find_from(">", pos) catch { NotFound => break }
+            let tag_inner: view str = body[(pos + 1)..close_gt]
+            let tag_low = std.text.ascii_lower_str(tag_inner.trim())
+            let tag_name = read_tag_name(tag_low)
+
+            // Filter inline style="display:none" via pure-Blood css_engine
+            let inline_css = extract_attr(tag_inner, "style")
+            if !inline_css.is_empty() {
+                let st_props = parse_inline_style(inline_css)
+                if st_props.hidden {
+                    pos = close_gt + 1
+                    continue
+                }
+            }
+
+            if tag_name == "img" {
+                let alt = extract_attr(tag_inner, "alt")
+                if !alt.is_empty() {
+                    blocks.push(DocBlock { kind: BlockKind.Quote, text: "[Image: $alt]", href: "" })
+                }
+                pos = close_gt + 1
+                continue
+            }
+
+            if tag_name == "script" || tag_name == "style" || tag_name == "noscript" || tag_name == "svg" {
+                let end_pat = "</"
+                end_pat.push(tag_name)
+                let after = close_gt + 1
+                if (try body_low.find_from(end_pat, after)) is .Ok(abs_end) {
+                    let close_end = body.find_from(">", abs_end) catch { NotFound => len - 1 }
+                    pos = close_end + 1
+                    continue
+                }
+            }
+
+            if tag_name == "hr" {
+                blocks.push(DocBlock { kind: BlockKind.Divider, text: "---", href: "" })
+                pos = close_gt + 1
+                continue
+            }
+
+            if tag_name == "a" && !tag_low.starts_with("/") {
+                let href = extract_attr(tag_inner, "href")
+                let after = close_gt + 1
+                if (try body.find_from("</a>", after)) is .Ok(end_a) {
+                    let inner: view str = body[after..end_a]
+                    let clean_label = decode_entities(strip_tags(inner)).trim()
+                    if !clean_label.is_empty() && !href.is_empty() && !href.starts_with("javascript:") {
+                        let resolved = resolve_href(base_url, href)
+                        blocks.push(DocBlock {
+                            kind: BlockKind.Link,
+                            text: clean_label.clone(),
+                            href: move resolved,
+                        })
+                        link_count += 1
+                    }
+                    pos = end_a + 4
+                    continue
+                } else if (try body.find_from("</A>", after)) is .Ok(end_a2) {
+                    let inner: view str = body[after..end_a2]
+                    let clean_label = decode_entities(strip_tags(inner)).trim()
+                    if !clean_label.is_empty() && !href.is_empty() && !href.starts_with("javascript:") {
+                        let resolved = resolve_href(base_url, href)
+                        blocks.push(DocBlock {
+                            kind: BlockKind.Link,
+                            text: clean_label.clone(),
+                            href: move resolved,
+                        })
+                        link_count += 1
+                    }
+                    pos = end_a2 + 4
+                    continue
+                }
+            }
+
+            if is_heading_or_block(tag_name) && !tag_low.starts_with("/") {
+                let end_pat = "</"
+                end_pat.push(tag_name)
+                let after = close_gt + 1
+                if (try body_low.find_from(end_pat, after)) is .Ok(abs_end) {
+                    let inner: view str = body[after..abs_end]
+                    let clean = decode_entities(strip_tags(inner)).trim()
+                    if !clean.is_empty() {
+                        let kind = match tag_name {
+                            "h1" => BlockKind.Heading1,
+                            "h2" => BlockKind.Heading2,
+                            "h3" | "h4" | "h5" | "h6" => BlockKind.Heading3,
+                            "li" => BlockKind.ListItem,
+                            "pre" | "code" => BlockKind.CodeBlock,
+                            "blockquote" => BlockKind.Quote,
+                            _ => BlockKind.Paragraph,
+                        }
+                        blocks.push(DocBlock { kind: kind, text: clean.clone(), href: "" })
+                    }
+                    let close_end = body.find_from(">", abs_end) catch { NotFound => len - 1 }
+                    pos = close_end + 1
+                    continue
+                }
+            }
+
+            pos = close_gt + 1
+        } else {
+            current_text.push_byte(ch)
+            pos += 1
+        }
+    }
+
+    flush_paragraph(mut current_text, mut blocks)
+
+    if blocks.is_empty() {
+        let plain = decode_entities(strip_tags(raw)).trim()
+        if !plain.is_empty() {
+            blocks.push(DocBlock { kind: BlockKind.Paragraph, text: plain.clone(), href: "" })
+        }
+    }
+
+    ParsedPage {
+        title: move title,
+        description: "",
+        blocks: move blocks,
+        link_count: link_count,
+    }
+}
+
+priv fn parse_json_view(trimmed: str, base_url: str) -> ParsedPage {
+    let pretty = std.json.format_pretty(trimmed) catch { std.json.Bad { .. } => trimmed.clone() }
+    let blocks: Vec<DocBlock> = []
+    blocks.push(DocBlock { kind: BlockKind.Heading2, text: "JSON Response", href: "" })
+    let lines = pretty.lines()
+    for i in 0u64..lines.len() {
+        blocks.push(DocBlock { kind: BlockKind.CodeBlock, text: lines[i].clone(), href: "" })
+    }
+    ParsedPage {
+        title: extract_host(base_url),
+        description: "Formatted JSON",
+        blocks: move blocks,
+        link_count: 0,
+    }
+}
+
+priv fn flush_paragraph(mut buf: std.bytes.Bytes, mut blocks: Vec<DocBlock>) {
+    if buf.is_empty() {
+        return
+    }
+    let s = buf.to_str() ?? ""
+    buf.clear()
+    let clean = decode_entities(collapse_ws(s)).trim()
+    if !clean.is_empty() {
+        blocks.push(DocBlock { kind: BlockKind.Paragraph, text: clean.clone(), href: "" })
+    }
+}
+
+priv fn is_heading_or_block(tag: str) -> bool {
+    match tag {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "li" | "pre" | "blockquote" => true,
+        _ => false,
+    }
+}
+
+priv fn read_tag_name(tag_low: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0u64..tag_low.len() {
+        let b = tag_low.byte(i)
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '/' {
+            break
+        }
+        out.push_byte(b)
+    }
+    out.to_str() ?? ""
+}
+
+priv fn extract_body_or_all(raw: str) -> str {
+    let low = std.text.ascii_lower_str(raw)
+    if (try low.find("<body")) is .Ok(b_start) {
+        if (try raw.find_from(">", b_start)) is .Ok(gt) {
+            let after = gt + 1
+            if (try low.find_from("</body>", after)) is .Ok(b_end) {
+                let slice: view str = raw[after..b_end]
+                return slice.to_owned()
+            }
+            let slice: view str = raw[after..]
+            return slice.to_owned()
+        }
+    }
+    raw.clone()
+}
+
+priv fn extract_tag_text(raw: str, tag: str) -> str {
+    let low = std.text.ascii_lower_str(raw)
+    let open = "<"
+    open.push(tag)
+    let close = "</"
+    close.push(tag)
+    close.push(">")
+    if (try low.find(open)) is .Ok(s) {
+        if (try raw.find_from(">", s)) is .Ok(gt) {
+            let after = gt + 1
+            if (try low.find_from(close, after)) is .Ok(e) {
+                let inner: view str = raw[after..e]
+                return decode_entities(strip_tags(inner)).trim().clone()
+            }
+        }
+    }
+    ""
+}
+
+priv fn extract_attr(tag_inner: str, attr_name: str) -> str {
+    let low = std.text.ascii_lower_str(tag_inner)
+    let needle = attr_name.clone()
+    needle.push("=")
+    let idx = low.find(needle) catch { NotFound => return "" }
+    let val_start = idx + needle.len()
+    if val_start >= tag_inner.len() {
+        return ""
+    }
+    let quote = tag_inner.byte(val_start)
+    if quote == '"' || quote == '\'' {
+        let q_str = if quote == '"' { "\"" } else { "'" }
+        let end = tag_inner.find_from(q_str, val_start + 1) catch { NotFound => tag_inner.len() }
+        let s: view str = tag_inner[(val_start + 1)..end]
+        return s.to_owned()
+    }
+    let end = tag_inner.find_from(" ", val_start) catch { NotFound => tag_inner.len() }
+    let s: view str = tag_inner[val_start..end]
+    s.to_owned()
+}
+
+priv fn resolve_href(base_url: str, href: str) -> str {
+    let h = href.trim()
+    if h.starts_with("http://") || h.starts_with("https://") || h.starts_with("about:") {
+        return h.clone()
+    }
+    if h.starts_with("//") {
+        let out = "https:"
+        out.push(h)
+        return move out
+    }
+    let scheme_end = base_url.find("://") catch { NotFound => return h.clone() }
+    let host_start = scheme_end + 3
+    let path_start = base_url.find_from("/", host_start) catch { NotFound => base_url.len() }
+    let origin: view str = base_url[0..path_start]
+    if h.starts_with("/") {
+        let out = origin.to_owned()
+        out.push(h)
+        return move out
+    }
+    let out = origin.to_owned()
+    out.push("/")
+    out.push(h)
+    move out
+}
+
+priv fn strip_tags(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let in_tag = false
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == '<' {
+            in_tag = true
+        } else if b == '>' {
+            in_tag = false
+            out.push_byte(' ')
+        } else if !in_tag {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn collapse_ws(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let prev_ws = false
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        let is_ws = b == ' ' || b == '\t' || b == '\n' || b == '\r'
+        if is_ws {
+            if !prev_ws {
+                out.push_byte(' ')
+                prev_ws = true
+            }
+        } else {
+            out.push_byte(b)
+            prev_ws = false
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn decode_entities(s: str) -> str {
+    if !s.contains("&") {
+        return s.clone()
+    }
+    let out = s.replace("&amp;", "&")
+    out = out.replace("&lt;", "<")
+    out = out.replace("&gt;", ">")
+    out = out.replace("&quot;", "\"")
+    out = out.replace("&#39;", "'")
+    out = out.replace("&apos;", "'")
+    out = out.replace("&nbsp;", " ")
+    out = out.replace("&mdash;", "—")
+    out = out.replace("&ndash;", "–")
+    out = out.replace("&hellip;", "...")
+    out = out.replace("&copy;", "(c)")
+    out = out.replace("&reg;", "(R)")
+    move out
+}
+
+test "html parser extracts title, headings, links, and strips scripts" {
+    let html = "<html><head><title>Blood &amp; Fast</title><script>alert(1)</script></head><body><h1>Welcome</h1><p>Zero ads here.</p><a href=\"/guide\">Read Guide</a></body></html>"
+    let page = parse_html_document(html, "https://blood-lang.org/")
+    assert page.title == "Blood & Fast"
+    assert page.link_count == 1
+    assert page.blocks.len() == 3
+    assert page.blocks[0].kind == BlockKind.Heading1
+    assert page.blocks[0].text == "Welcome"
+    assert page.blocks[1].kind == BlockKind.Paragraph
+    assert page.blocks[2].kind == BlockKind.Link
+    assert page.blocks[2].href == "https://blood-lang.org/guide"
+}

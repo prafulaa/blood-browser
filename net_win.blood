@@ -1,0 +1,33 @@
+namespace blood_browser
+
+/// Native Windows GUI, Per-Tab WebView2 & WinHTTP bridge for the Blood Browser.
+pub extern service WinGui {
+    fn init_window(title: [u8]) -> u64 = "blood_browser_init_window"
+    fn poll_event(handle: u64, mut ev_type: i32, mut ev_idx: i32, mut text_buf: [u8], mut text_len: i32) -> i32 = "blood_browser_poll_event"
+    fn begin_frame(
+        handle: u64,
+        is_dark: i32,
+        is_private: i32,
+        can_back: i32,
+        can_forward: i32,
+        is_bookmarked: i32,
+        blocked_total: u64,
+        addons_active: u64,
+        drawer_kind: i32,
+        active_tab_id: u64,
+        url: [u8],
+        title: [u8],
+        status: [u8]
+    ) = "blood_browser_begin_frame"
+    fn push_tab(handle: u64, tab_id: u64, idx: i32, active: i32, is_private: i32, title: [u8]) = "blood_browser_push_tab"
+    fn push_bookmark(handle: u64, idx: i32, title: [u8], url: [u8]) = "blood_browser_push_bookmark"
+    fn push_block(handle: u64, kind: i32, text: [u8], href: [u8]) = "blood_browser_push_block"
+    fn push_drawer_item(handle: u64, idx: i32, active: i32, title: [u8], sub: [u8], action_id: [u8]) = "blood_browser_push_drawer_item"
+    fn end_frame(handle: u64) = "blood_browser_end_frame"
+    fn close_tab_view(handle: u64, tab_id: u64) = "blood_browser_close_tab_view"
+    fn wv_back(handle: u64, tab_id: u64) = "blood_browser_wv_back"
+    fn wv_forward(handle: u64, tab_id: u64) = "blood_browser_wv_forward"
+    fn wv_reload(handle: u64, tab_id: u64) = "blood_browser_wv_reload"
+    fn close_window(handle: u64) = "blood_browser_close_window"
+    fn http_get(url: [u8], mut out_buf: [u8], mut out_len: i32, mut out_status: i32) -> i32 = "blood_browser_http_get"
+}

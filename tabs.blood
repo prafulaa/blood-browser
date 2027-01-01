@@ -1,0 +1,285 @@
+namespace blood_browser
+
+@derive(Copy, Eq)
+pub enum DrawerPanel {
+    None
+    Bookmarks
+    History
+    Downloads
+    Extensions
+    Shield
+    Settings
+}
+
+pub struct Tab {
+    pub id: u64
+    pub title: str
+    pub url: str
+    pub history: Vec<str>
+    pub history_idx: u64
+    pub is_private: bool
+    pub is_pinned: bool
+    pub shield_enabled: bool
+    pub blocked_count: u64
+    pub status_text: str
+    pub blocks: Vec<DocBlock>
+    pub scroll_y: i64
+}
+
+pub fn Tab.new(id: u64, url: str, is_private: bool) -> Tab {
+        let hist: Vec<str> = []
+        hist.push(url.clone())
+        Tab {
+            id: id,
+            title: if is_private { "Private Tab" } else { "New Tab" },
+            url: url.clone(),
+            history: move hist,
+            history_idx: 0,
+            is_private: is_private,
+            is_pinned: false,
+            shield_enabled: true,
+            blocked_count: 0,
+            status_text: "Ready",
+            blocks: [],
+            scroll_y: 0,
+        }
+    }
+
+pub fn Tab.can_go_back(t: Tab) -> bool {
+    t.history_idx > 0
+}
+
+pub fn Tab.can_go_forward(t: Tab) -> bool {
+    t.history_idx + 1 < t.history.len()
+}
+
+pub fn Tab.push_url(mut t: Tab, url: str) {
+    while t.history.len() > t.history_idx + 1 {
+        let _ = t.history.pop() catch { NotFound => break }
+    }
+    t.history.push(url.clone())
+    t.history_idx = t.history.len() - 1
+    t.url = url.clone()
+    t.scroll_y = 0
+}
+
+pub struct BrowserState {
+    pub tabs: Vec<Tab>
+    pub active_idx: u64
+    pub next_tab_id: u64
+    pub drawer: DrawerPanel
+    pub data: BrowserData
+    pub blocker: AdBlocker
+    pub addons: AddonManager
+    pub find_query: str
+}
+
+pub fn BrowserState.new(move data: BrowserData) -> BrowserState {
+        let tabs: Vec<Tab> = []
+        let t = Tab.new(1, "about:home", false)
+        tabs.push(move t)
+        let bs = BrowserState {
+            tabs: move tabs,
+            active_idx: 0,
+            next_tab_id: 2,
+            drawer: DrawerPanel.None,
+            data: move data,
+            blocker: AdBlocker.new(),
+            addons: AddonManager.default_bundle(),
+            find_query: "",
+        }
+        bs.render_internal_page("about:home")
+        move bs
+    }
+
+pub fn BrowserState.new_tab(mut bs: BrowserState, url: str, is_private: bool) {
+    let id = bs.next_tab_id
+    bs.next_tab_id += 1
+    let t = Tab.new(id, url, is_private)
+    bs.tabs.push(move t)
+    bs.active_idx = bs.tabs.len() - 1
+    if url.starts_with("about:") {
+        bs.render_internal_page(url)
+    }
+}
+
+pub fn BrowserState.close_tab(mut bs: BrowserState, idx: u64) {
+    if bs.tabs.len() <= 1 {
+        // Reset single remaining tab to about:home
+        bs.tabs[0] = Tab.new(bs.next_tab_id, "about:home", false)
+        bs.next_tab_id += 1
+        bs.active_idx = 0
+        bs.render_internal_page("about:home")
+        return
+    }
+    if idx < bs.tabs.len() {
+        let _ = bs.tabs.remove(idx) catch { NotFound => return }
+        if bs.active_idx >= bs.tabs.len() {
+            bs.active_idx = bs.tabs.len() - 1
+        }
+    }
+}
+
+pub fn BrowserState.toggle_drawer(mut bs: BrowserState, panel: DrawerPanel) {
+    if bs.drawer == panel {
+        bs.drawer = DrawerPanel.None
+    } else {
+        bs.drawer = panel
+    }
+}
+
+pub fn BrowserState.render_internal_page(mut bs: BrowserState, url: str) {
+    let idx = bs.active_idx
+    let blocks: Vec<DocBlock> = []
+    let title = "Blood Browser"
+
+    if url == "about:home" {
+        title = if bs.tabs[idx].is_private { "Private Tab" } else { "New Tab" }
+        blocks.push(DocBlock {
+            kind: BlockKind.Heading1,
+            text: if bs.tabs[idx].is_private { "Private Mode Active" } else { "Blood Browser" },
+            href: "",
+        })
+        blocks.push(DocBlock {
+            kind: BlockKind.Paragraph,
+            text: if bs.tabs[idx].is_private {
+                "Zero history, zero cookies persisted, zero ads, and full tracker shielding."
+            } else {
+                "100% Native Blood Browser — Zero ads, zero telemetry, built-in HTTPS, HTML engine, and Add-ons."
+            },
+            href: "",
+        })
+        blocks.push(DocBlock { kind: BlockKind.Divider, text: "---", href: "" })
+        blocks.push(DocBlock { kind: BlockKind.Heading2, text: "Shield & Extension Status", href: "" })
+        let blocked_str = "Ads & Trackers Blocked: ${bs.blocker.total_blocked()}   |   Tracking Params Stripped: ${bs.blocker.params_stripped}   |   Active Add-ons: ${bs.addons.enabled_count()}"
+        blocks.push(DocBlock { kind: BlockKind.CodeBlock, text: move blocked_str, href: "" })
+        blocks.push(DocBlock { kind: BlockKind.Heading2, text: "Quick Dial", href: "" })
+        for i in 0u64..bs.data.bookmarks.len() {
+            blocks.push(DocBlock {
+                kind: BlockKind.Link,
+                text: bs.data.bookmarks[i].title.clone(),
+                href: bs.data.bookmarks[i].url.clone(),
+            })
+        }
+        blocks.push(DocBlock { kind: BlockKind.Divider, text: "---", href: "" })
+        blocks.push(DocBlock { kind: BlockKind.Heading3, text: "Built-in Pages", href: "" })
+        blocks.push(DocBlock { kind: BlockKind.Link, text: "Ad & Tracker Shield Dashboard (about:shield)", href: "about:shield" })
+        blocks.push(DocBlock { kind: BlockKind.Link, text: "Extensions & Add-ons Manager (about:extensions)", href: "about:extensions" })
+        blocks.push(DocBlock { kind: BlockKind.Link, text: "Bookmarks Manager (about:bookmarks)", href: "about:bookmarks" })
+        blocks.push(DocBlock { kind: BlockKind.Link, text: "Browsing History (about:history)", href: "about:history" })
+        blocks.push(DocBlock { kind: BlockKind.Link, text: "Password & Autofill Vault (about:vault)", href: "about:vault" })
+        blocks.push(DocBlock { kind: BlockKind.Link, text: "Browser Settings (about:settings)", href: "about:settings" })
+    } else if url == "about:shield" {
+        title = "Ad & Tracker Shield"
+        blocks.push(DocBlock { kind: BlockKind.Heading1, text: "Ad & Tracker Shield", href: "" })
+        blocks.push(DocBlock {
+            kind: BlockKind.Paragraph,
+            text: "All ads, trackers, analytics scripts, and UTM/fbclid/gclid parameters are blocked automatically before any network request is made.",
+            href: "",
+        })
+        blocks.push(DocBlock {
+            kind: BlockKind.CodeBlock,
+            text: "Ads Blocked: ${bs.blocker.ads_blocked}  |  Trackers Blocked: ${bs.blocker.trackers_blocked}  |  Query Params Stripped: ${bs.blocker.params_stripped}",
+            href: "",
+        })
+        blocks.push(DocBlock { kind: BlockKind.Link, text: "Back to Home", href: "about:home" })
+    } else if url == "about:extensions" {
+        title = "Extensions & Add-ons"
+        blocks.push(DocBlock { kind: BlockKind.Heading1, text: "Extensions & Add-ons (${bs.addons.enabled_count()} Active)", href: "" })
+        for i in 0u64..bs.addons.items.len() {
+            let a = bs.addons.items[i]
+            let badge = if a.enabled { "[ON]" } else { "[OFF]" }
+            blocks.push(DocBlock {
+                kind: BlockKind.Heading3,
+                text: "$badge ${a.name} v${a.version} — ${a.author}",
+                href: "",
+            })
+            blocks.push(DocBlock {
+                kind: BlockKind.Paragraph,
+                text: "${a.description} (Permissions: ${a.permissions})",
+                href: "",
+            })
+        }
+        blocks.push(DocBlock { kind: BlockKind.Link, text: "Back to Home", href: "about:home" })
+    } else if url == "about:bookmarks" {
+        title = "Bookmarks"
+        blocks.push(DocBlock { kind: BlockKind.Heading1, text: "Bookmarks (${bs.data.bookmarks.len()})", href: "" })
+        for i in 0u64..bs.data.bookmarks.len() {
+            blocks.push(DocBlock {
+                kind: BlockKind.Link,
+                text: "${bs.data.bookmarks[i].title} — ${bs.data.bookmarks[i].url}",
+                href: bs.data.bookmarks[i].url.clone(),
+            })
+        }
+    } else if url == "about:history" {
+        title = "History"
+        blocks.push(DocBlock { kind: BlockKind.Heading1, text: "Browsing History (${bs.data.history.len()})", href: "" })
+        if bs.data.history.is_empty() {
+            blocks.push(DocBlock { kind: BlockKind.Paragraph, text: "No history recorded yet.", href: "" })
+        } else {
+            let n = bs.data.history.len()
+            for rev in 0u64..n {
+                let i = n - 1 - rev
+                blocks.push(DocBlock {
+                    kind: BlockKind.Link,
+                    text: "${bs.data.history[i].title} — ${bs.data.history[i].url}",
+                    href: bs.data.history[i].url.clone(),
+                })
+            }
+        }
+    } else if url == "about:vault" {
+        title = "Password & Autofill Vault"
+        blocks.push(DocBlock { kind: BlockKind.Heading1, text: "Password & Autofill Vault (${bs.data.vault.count()})", href: "" })
+        if bs.data.vault.entries.is_empty() {
+            blocks.push(DocBlock { kind: BlockKind.Paragraph, text: "No saved logins yet.", href: "" })
+        } else {
+            for i in 0u64..bs.data.vault.entries.len() {
+                let e = bs.data.vault.entries[i]
+                blocks.push(DocBlock { kind: BlockKind.ListItem, text: "${e.site} — ${e.username} (${e.password_hint})", href: "" })
+            }
+        }
+        blocks.push(DocBlock { kind: BlockKind.Link, text: "Back to Home", href: "about:home" })
+    } else if url == "about:downloads" {
+        title = "Downloads"
+        blocks.push(DocBlock { kind: BlockKind.Heading1, text: "Downloads (${bs.data.downloads.len()})", href: "" })
+        if bs.data.downloads.is_empty() {
+            blocks.push(DocBlock { kind: BlockKind.Paragraph, text: "No downloads yet.", href: "" })
+        } else {
+            for i in 0u64..bs.data.downloads.len() {
+                let d = bs.data.downloads[i]
+                blocks.push(DocBlock {
+                    kind: BlockKind.ListItem,
+                    text: "${d.filename} (${d.bytes} bytes) — ${d.status}",
+                    href: "",
+                })
+            }
+        }
+    } else {
+        title = "Settings"
+        blocks.push(DocBlock { kind: BlockKind.Heading1, text: "Browser Settings", href: "" })
+        blocks.push(DocBlock {
+            kind: BlockKind.CodeBlock,
+            text: "Search Engine: ${bs.data.settings.search_engine}\nHTTPS-Only: ${bs.data.settings.https_only}\nAd Blocker: ${bs.data.settings.block_ads}\nStrip Trackers: ${bs.data.settings.strip_trackers}\nDark Mode: ${bs.data.settings.dark_mode}\nDo Not Track: ${bs.data.settings.do_not_track}",
+            href: "",
+        })
+        blocks.push(DocBlock { kind: BlockKind.Link, text: "Back to Home", href: "about:home" })
+    }
+
+    bs.tabs[idx].title = title.clone()
+    bs.tabs[idx].url = url.clone()
+    bs.tabs[idx].blocks = move blocks
+    bs.tabs[idx].status_text = "Loaded internal page"
+}
+
+test "tabs manager creates, switches, closes, and renders internal pages" {
+    let state = BrowserState.new(BrowserData.default_data())
+    assert state.tabs.len() == 1
+    assert state.tabs[0].url == "about:home"
+    state.new_tab("about:shield", true)
+    assert state.tabs.len() == 2
+    assert state.active_idx == 1
+    assert state.tabs[1].is_private
+    state.close_tab(1)
+    assert state.tabs.len() == 1
+    assert state.active_idx == 0
+}

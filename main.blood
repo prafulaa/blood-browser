@@ -1,0 +1,444 @@
+namespace blood_browser
+
+priv fn block_kind_code(k: BlockKind) -> i32 {
+    match k {
+        BlockKind.Heading1 => 0,
+        BlockKind.Heading2 => 1,
+        BlockKind.Heading3 => 2,
+        BlockKind.Paragraph => 3,
+        BlockKind.Link => 4,
+        BlockKind.ListItem => 5,
+        BlockKind.CodeBlock => 6,
+        BlockKind.Quote => 7,
+        BlockKind.Divider => 8,
+    }
+}
+
+priv fn drawer_code(d: DrawerPanel) -> i32 {
+    match d {
+        DrawerPanel.None => 0,
+        DrawerPanel.Bookmarks => 1,
+        DrawerPanel.History => 2,
+        DrawerPanel.Downloads => 3,
+        DrawerPanel.Extensions => 4,
+        DrawerPanel.Shield => 5,
+        DrawerPanel.Settings => 6,
+    }
+}
+
+priv fn state_file_path() -> str needs { std.sys.Env } {
+    let local = std.sys.Env.var("LOCALAPPDATA") ?? "."
+    let dir = std.path.join(local, "BloodBrowser")
+    std.path.join(dir, "state.json")
+}
+
+priv fn ensure_state_dir() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let local = std.sys.Env.var("LOCALAPPDATA") ?? "."
+    let dir = std.path.join(local, "BloodBrowser")
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("warn: could not create state dir") }
+}
+
+priv fn navigate_active_tab(mut state: BrowserState, raw_input: str, record_history: bool) needs { WinGui, std.sys.Clock } {
+    let resolved = resolve_omnibox_input(
+        raw_input,
+        state.data.settings.search_engine,
+        state.data.settings.https_only && state.addons.is_enabled("https-everywhere")
+    )
+    let cleaned = if state.data.settings.strip_trackers && state.addons.is_enabled("ad-shield-pro") {
+        state.blocker.clean_url(resolved)
+    } else {
+        move resolved
+    }
+
+    let idx = state.active_idx
+    if record_history {
+        state.tabs[idx].push_url(cleaned.clone())
+    } else {
+        state.tabs[idx].url = cleaned.clone()
+        state.tabs[idx].scroll_y = 0
+    }
+
+    if cleaned.starts_with("about:") {
+        state.render_internal_page(cleaned)
+        return
+    }
+
+    // 100% Pure-Blood fetch + HTML + CSS + Layout engine (zero Chromium/WebView2)
+    let fetch_url = if cleaned.starts_with("reader:") { cleaned[7..].clone() } else { cleaned.clone() }
+    if state.data.settings.block_ads && state.addons.is_enabled("ad-shield-pro") {
+        let decision = state.blocker.check_url(fetch_url)
+        if decision != BlockDecision.Allow {
+            state.addons.record_action("ad-shield-pro")
+            state.tabs[idx].title = "Blocked by Shield"
+            state.tabs[idx].status_text = "Blocked ad/tracker request: $fetch_url"
+            let blks: Vec<DocBlock> = []
+            blks.push(DocBlock { kind: BlockKind.Heading1, text: "Blocked by Ad & Tracker Shield", href: "" })
+            blks.push(DocBlock { kind: BlockKind.Paragraph, text: "Blood Browser blocked navigation to a known ad or tracker host: $fetch_url", href: "" })
+            blks.push(DocBlock { kind: BlockKind.Link, text: "Return to Home", href: "about:home" })
+            state.tabs[idx].blocks = move blks
+            return
+        }
+    }
+    let buf = Vec.filled<u8>(524288, 0)
+    let out_len: i32 = 0
+    let out_status: i32 = 0
+    let url_bytes = std.bytes.of_str(fetch_url)
+    let rc = WinGui.http_get(url_bytes.view_of(), mut buf.items.slice_mut(0, buf.len()), mut out_len, mut out_status)
+    if rc != 0 || out_len <= 0 {
+        state.tabs[idx].title = "Connection Error"
+        state.tabs[idx].status_text = "Pure Blood fetch failed ($rc, HTTP $out_status)"
+        let blks: Vec<DocBlock> = []
+        blks.push(DocBlock { kind: BlockKind.Heading1, text: "Could not load page", href: "" })
+        blks.push(DocBlock { kind: BlockKind.Paragraph, text: "URL: $fetch_url (error $rc, HTTP $out_status)", href: "" })
+        blks.push(DocBlock { kind: BlockKind.Link, text: "Return to Home", href: "about:home" })
+        state.tabs[idx].blocks = move blks
+        return
+    }
+    let n = out_len.to_u64()
+    let raw_bytes = buf.slice(0, n)
+    let body_text = std.text.from_utf8(raw_bytes) ?? ""
+    let parsed = parse_html_document(body_text, fetch_url)
+    let _layout = compute_layout(parsed.blocks, 1280, 40)
+    state.tabs[idx].title = parsed.title.clone()
+    state.tabs[idx].blocks = move parsed.blocks
+    state.tabs[idx].status_text = "Pure Blood | HTTP $out_status | ${parsed.link_count} links | Shield: ${state.blocker.total_blocked()} blocked"
+    if !state.tabs[idx].is_private {
+        let now_s = (std.sys.Clock.now() / 1_000_000_000).to_i64()
+        state.data.add_history(state.tabs[idx].title, fetch_url, now_s)
+    }
+}
+
+priv fn sync_gui_frame(handle: u64, state: BrowserState) needs { WinGui } {
+    let idx = state.active_idx
+    let tab = state.tabs[idx]
+    let dark: i32 = if state.data.settings.dark_mode && state.addons.is_enabled("dark-reader") { 1 } else { 0 }
+    let priv_flag: i32 = if tab.is_private { 1 } else { 0 }
+    let can_b: i32 = if tab.can_go_back() { 1 } else { 0 }
+    let can_f: i32 = if tab.can_go_forward() { 1 } else { 0 }
+    let is_bm: i32 = if state.data.is_bookmarked(tab.url) { 1 } else { 0 }
+
+    let url_b = std.bytes.of_str(tab.url)
+    let title_b = std.bytes.of_str(tab.title)
+    let status_b = std.bytes.of_str(tab.status_text)
+    WinGui.begin_frame(
+        handle,
+        dark,
+        priv_flag,
+        can_b,
+        can_f,
+        is_bm,
+        state.blocker.total_blocked(),
+        state.addons.enabled_count(),
+        drawer_code(state.drawer),
+        tab.id,
+        url_b.view_of(),
+        title_b.view_of(),
+        status_b.view_of()
+    )
+
+    for i in 0u64..state.tabs.len() {
+        let t = state.tabs[i]
+        let act: i32 = if i == idx { 1 } else { 0 }
+        let tp: i32 = if t.is_private { 1 } else { 0 }
+        let tb = std.bytes.of_str(t.title)
+        WinGui.push_tab(handle, t.id, i.to_i32(), act, tp, tb.view_of())
+    }
+
+    for i in 0u64..state.data.bookmarks.len() {
+        let bm = state.data.bookmarks[i]
+        let bmt = std.bytes.of_str(bm.title)
+        let bmu = std.bytes.of_str(bm.url)
+        WinGui.push_bookmark(handle, i.to_i32(), bmt.view_of(), bmu.view_of())
+    }
+
+    for i in 0u64..tab.blocks.len() {
+        let blk = tab.blocks[i]
+        let blkt = std.bytes.of_str(blk.text)
+        let blkh = std.bytes.of_str(blk.href)
+        WinGui.push_block(handle, block_kind_code(blk.kind), blkt.view_of(), blkh.view_of())
+    }
+
+    match state.drawer {
+        DrawerPanel.Bookmarks => {
+            for i in 0u64..state.data.bookmarks.len() {
+                let bm = state.data.bookmarks[i]
+                let bmt = std.bytes.of_str(bm.title)
+                let bmu = std.bytes.of_str(bm.url)
+                WinGui.push_drawer_item(handle, i.to_i32(), 1, bmt.view_of(), bmu.view_of(), bmu.view_of())
+            }
+        }
+        DrawerPanel.History => {
+            let clr_t = std.bytes.of_str("Clear All History")
+            let clr_s = std.bytes.of_str("Remove ${state.data.history.len()} entries")
+            let clr_a = std.bytes.of_str("__clear_history__")
+            WinGui.push_drawer_item(handle, -1, 0, clr_t.view_of(), clr_s.view_of(), clr_a.view_of())
+            let n = state.data.history.len()
+            for rev in 0u64..n {
+                let i = n - 1 - rev
+                let h = state.data.history[i]
+                let ht = std.bytes.of_str(h.title)
+                let hu = std.bytes.of_str(h.url)
+                WinGui.push_drawer_item(handle, i.to_i32(), 0, ht.view_of(), hu.view_of(), hu.view_of())
+            }
+        }
+        DrawerPanel.Downloads => {
+            for i in 0u64..state.data.downloads.len() {
+                let d = state.data.downloads[i]
+                let df = std.bytes.of_str(d.filename)
+                let ds = std.bytes.of_str("${d.bytes} B — ${d.status}")
+                let de = std.bytes.of_str("")
+                WinGui.push_drawer_item(handle, i.to_i32(), 1, df.view_of(), ds.view_of(), de.view_of())
+            }
+        }
+        DrawerPanel.Extensions => {
+            for i in 0u64..state.addons.items.len() {
+                let a = state.addons.items[i]
+                let act: i32 = if a.enabled { 1 } else { 0 }
+                let tag = if a.enabled { "[ON]" } else { "[OFF]" }
+                let at = std.bytes.of_str("$tag ${a.name}")
+                let ad = std.bytes.of_str(a.description)
+                let ai = std.bytes.of_str(a.id)
+                WinGui.push_drawer_item(handle, i.to_i32(), act, at.view_of(), ad.view_of(), ai.view_of())
+            }
+        }
+        DrawerPanel.Shield => {
+            let s0 = std.bytes.of_str("Ads Blocked: ${state.blocker.ads_blocked}")
+            let d0 = std.bytes.of_str("Built-in Ad & Popup Filter")
+            let e0 = std.bytes.of_str("")
+            WinGui.push_drawer_item(handle, 0, 1, s0.view_of(), d0.view_of(), e0.view_of())
+            let s1 = std.bytes.of_str("Trackers Blocked: ${state.blocker.trackers_blocked}")
+            let d1 = std.bytes.of_str("Analytics & Fingerprinting Guard")
+            WinGui.push_drawer_item(handle, 1, 1, s1.view_of(), d1.view_of(), e0.view_of())
+            let s2 = std.bytes.of_str("Params Stripped: ${state.blocker.params_stripped}")
+            let d2 = std.bytes.of_str("UTM / fbclid / gclid Cleaner")
+            WinGui.push_drawer_item(handle, 2, 1, s2.view_of(), d2.view_of(), e0.view_of())
+        }
+        DrawerPanel.Settings => {
+            let s = state.data.settings
+            let sub = std.bytes.of_str("Click to toggle")
+            let t0 = std.bytes.of_str("Ad & Tracker Blocker: ${s.block_ads}")
+            let k0 = std.bytes.of_str("block_ads")
+            WinGui.push_drawer_item(handle, 0, if s.block_ads { 1 } else { 0 }, t0.view_of(), sub.view_of(), k0.view_of())
+            let t1 = std.bytes.of_str("HTTPS-Only Mode: ${s.https_only}")
+            let k1 = std.bytes.of_str("https_only")
+            WinGui.push_drawer_item(handle, 1, if s.https_only { 1 } else { 0 }, t1.view_of(), sub.view_of(), k1.view_of())
+            let t2 = std.bytes.of_str("Strip Tracking Params: ${s.strip_trackers}")
+            let k2 = std.bytes.of_str("strip_trackers")
+            WinGui.push_drawer_item(handle, 2, if s.strip_trackers { 1 } else { 0 }, t2.view_of(), sub.view_of(), k2.view_of())
+            let t3 = std.bytes.of_str("Dark Mode: ${s.dark_mode}")
+            let k3 = std.bytes.of_str("dark_mode")
+            WinGui.push_drawer_item(handle, 3, if s.dark_mode { 1 } else { 0 }, t3.view_of(), sub.view_of(), k3.view_of())
+            let t4 = std.bytes.of_str("Do Not Track (DNT): ${s.do_not_track}")
+            let k4 = std.bytes.of_str("do_not_track")
+            WinGui.push_drawer_item(handle, 4, if s.do_not_track { 1 } else { 0 }, t4.view_of(), sub.view_of(), k4.view_of())
+            let t5 = std.bytes.of_str("Search Engine: ${s.search_engine}")
+            let sub5 = std.bytes.of_str("Click to cycle: ddg / brave / startpage / github")
+            let k5 = std.bytes.of_str("cycle_search")
+            WinGui.push_drawer_item(handle, 5, 1, t5.view_of(), sub5.view_of(), k5.view_of())
+            let t6 = std.bytes.of_str("Clear All History (${state.data.history.len()})")
+            let sub6 = std.bytes.of_str("Click to wipe browsing history")
+            let k6 = std.bytes.of_str("clear_history")
+            WinGui.push_drawer_item(handle, 6, 0, t6.view_of(), sub6.view_of(), k6.view_of())
+            let t7 = std.bytes.of_str("Password Vault (${state.data.vault.count()} saved)")
+            let sub7 = std.bytes.of_str("Click to open about:vault")
+            let k7 = std.bytes.of_str("open_vault")
+            WinGui.push_drawer_item(handle, 7, 1, t7.view_of(), sub7.view_of(), k7.view_of())
+            let t8 = std.bytes.of_str("Full Shield Dashboard")
+            let sub8 = std.bytes.of_str("Click to open about:shield")
+            let k8 = std.bytes.of_str("open_shield")
+            WinGui.push_drawer_item(handle, 8, 1, t8.view_of(), sub8.view_of(), k8.view_of())
+        }
+        DrawerPanel.None => ()
+    }
+
+    WinGui.end_frame(handle)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    provide { WinGui } {
+        ensure_state_dir()
+        let spath = state_file_path()
+        let data = BrowserData.load_or_default(spath)
+        let state = BrowserState.new(move data)
+        for i in 0u64..state.data.custom_rules.len() {
+            state.blocker.block_host(state.data.custom_rules[i])
+        }
+
+        let title_b = std.bytes.of_str("Blood Browser")
+        let handle = WinGui.init_window(title_b.view_of())
+        if handle == 0 {
+            return 1
+        }
+        sync_gui_frame(handle, state)
+
+        let ev_type: i32 = 0
+        let ev_idx: i32 = 0
+        let text_buf = Vec.filled<u8>(1024, 0)
+        let text_len: i32 = 0
+
+        while WinGui.poll_event(handle, mut ev_type, mut ev_idx, mut text_buf.items.slice_mut(0, text_buf.len()), mut text_len) != 0 {
+            let payload = if text_len > 0 {
+                let sl = text_buf.slice(0, text_len.to_u64())
+                std.text.from_utf8(sl) ?? ""
+            } else {
+                ""
+            }
+
+            if ev_type == 2 {
+                // BB_EV_NAVIGATE
+                if payload == "__clear_history__" {
+                    state.data.clear_history()
+                } else {
+                    navigate_active_tab(mut state, payload, true)
+                }
+            } else if ev_type == 3 {
+                // BB_EV_BACK
+                let t = state.tabs[state.active_idx]
+                if t.url.starts_with("http://") || t.url.starts_with("https://") {
+                    WinGui.wv_back(handle, t.id)
+                } else if t.can_go_back() {
+                    state.tabs[state.active_idx].history_idx -= 1
+                    let target = state.tabs[state.active_idx].history[state.tabs[state.active_idx].history_idx].clone()
+                    navigate_active_tab(mut state, target, false)
+                }
+            } else if ev_type == 4 {
+                // BB_EV_FORWARD
+                let t = state.tabs[state.active_idx]
+                if t.url.starts_with("http://") || t.url.starts_with("https://") {
+                    WinGui.wv_forward(handle, t.id)
+                } else if t.can_go_forward() {
+                    state.tabs[state.active_idx].history_idx += 1
+                    let target = state.tabs[state.active_idx].history[state.tabs[state.active_idx].history_idx].clone()
+                    navigate_active_tab(mut state, target, false)
+                }
+            } else if ev_type == 5 {
+                // BB_EV_RELOAD
+                let t = state.tabs[state.active_idx]
+                if t.url.starts_with("http://") || t.url.starts_with("https://") {
+                    WinGui.wv_reload(handle, t.id)
+                } else {
+                    let target = t.url.clone()
+                    navigate_active_tab(mut state, target, false)
+                }
+            } else if ev_type == 6 {
+                // BB_EV_HOME
+                navigate_active_tab(mut state, state.data.settings.homepage.clone(), true)
+            } else if ev_type == 7 {
+                // BB_EV_NEW_TAB
+                state.new_tab("about:home", false)
+            } else if ev_type == 8 {
+                // BB_EV_NEW_PRIVATE_TAB
+                state.new_tab("about:home", true)
+            } else if ev_type == 9 {
+                // BB_EV_CLOSE_TAB
+                let idx = if ev_idx >= 0 { ev_idx.to_u64() } else { state.active_idx }
+                if idx < state.tabs.len() {
+                    WinGui.close_tab_view(handle, state.tabs[idx].id)
+                }
+                state.close_tab(idx)
+            } else if ev_type == 10 {
+                // BB_EV_SWITCH_TAB
+                let idx = ev_idx.to_u64()
+                if idx < state.tabs.len() {
+                    state.active_idx = idx
+                }
+            } else if ev_type == 11 {
+                // BB_EV_TOGGLE_BOOKMARK
+                let t = state.tabs[state.active_idx]
+                let _ = state.data.toggle_bookmark(t.title, t.url)
+            } else if ev_type == 12 {
+                // BB_EV_TOGGLE_DRAWER
+                let panel = match ev_idx {
+                    1 => DrawerPanel.Bookmarks,
+                    2 => DrawerPanel.History,
+                    3 => DrawerPanel.Downloads,
+                    4 => DrawerPanel.Extensions,
+                    5 => DrawerPanel.Shield,
+                    6 => DrawerPanel.Settings,
+                    _ => DrawerPanel.None,
+                }
+                state.toggle_drawer(panel)
+            } else if ev_type == 13 {
+                // BB_EV_TOGGLE_ADDON
+                let _ = state.addons.toggle(payload)
+            } else if ev_type == 14 {
+                // BB_EV_TOGGLE_SETTING
+                if payload == "block_ads" {
+                    state.data.settings.block_ads = !state.data.settings.block_ads
+                    state.blocker.enabled = state.data.settings.block_ads
+                } else if payload == "https_only" {
+                    state.data.settings.https_only = !state.data.settings.https_only
+                } else if payload == "strip_trackers" {
+                    state.data.settings.strip_trackers = !state.data.settings.strip_trackers
+                    state.blocker.strip_tracking_params = state.data.settings.strip_trackers
+                } else if payload == "dark_mode" {
+                    state.data.settings.dark_mode = !state.data.settings.dark_mode
+                } else if payload == "do_not_track" {
+                    state.data.settings.do_not_track = !state.data.settings.do_not_track
+                } else if payload == "cycle_search" {
+                    state.data.settings.search_engine = match state.data.settings.search_engine {
+                        "duckduckgo" => "brave",
+                        "brave" => "startpage",
+                        "startpage" => "github",
+                        _ => "duckduckgo",
+                    }
+                } else if payload == "clear_history" {
+                    state.data.clear_history()
+                } else if payload == "open_vault" {
+                    navigate_active_tab(mut state, "about:vault", true)
+                } else if payload == "open_shield" {
+                    navigate_active_tab(mut state, "about:shield", true)
+                }
+            } else if ev_type == 15 {
+                // BB_EV_CLEAR_HISTORY
+                state.data.clear_history()
+            } else if ev_type == 17 {
+                // BB_EV_NEXT_TAB
+                if state.tabs.len() > 1 {
+                    state.active_idx = (state.active_idx + 1) % state.tabs.len()
+                }
+            } else if ev_type == 18 {
+                // BB_EV_PREV_TAB
+                if state.tabs.len() > 1 {
+                    if state.active_idx == 0 {
+                        state.active_idx = state.tabs.len() - 1
+                    } else {
+                        state.active_idx -= 1
+                    }
+                }
+            } else if ev_type == 20 {
+                // BB_EV_PAGE_LOADED: "<title>\t<url>"
+                let tab_id = ev_idx.to_u64()
+                let sep = payload.find("\t") catch { NotFound => payload.len() }
+                let page_title = payload[0..sep].clone()
+                let page_url = if sep + 1 < payload.len() { payload[(sep + 1)..].clone() } else { "" }
+                for i in 0u64..state.tabs.len() {
+                    if state.tabs[i].id == tab_id {
+                        if !page_title.is_empty() {
+                            state.tabs[i].title = page_title.clone()
+                        }
+                        if !page_url.is_empty() {
+                            state.tabs[i].url = page_url.clone()
+                            if !state.tabs[i].is_private {
+                                let now_s = (std.sys.Clock.now() / 1_000_000_000).to_i64()
+                                state.data.add_history(state.tabs[i].title, page_url, now_s)
+                            }
+                        }
+                        state.tabs[i].status_text = "Loaded | Shield: ${state.blocker.total_blocked()} blocked"
+                        break
+                    }
+                }
+            } else if ev_type == 21 {
+                // BB_EV_SUBRESOURCE_BLOCKED
+                state.blocker.ads_blocked += 1
+                state.addons.record_action("ad-shield-pro")
+            }
+
+            sync_gui_frame(handle, state)
+        }
+
+        state.data.save_to_file(spath) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("warn: could not save browser state") }
+        WinGui.close_window(handle)
+        0
+    }
+}

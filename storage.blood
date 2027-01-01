@@ -1,0 +1,241 @@
+namespace blood_browser
+
+@derive(std.Json)
+pub struct Bookmark {
+    pub title: str
+    pub url: str
+    pub folder: str
+}
+
+@derive(std.Json)
+pub struct HistoryEntry {
+    pub title: str
+    pub url: str
+    pub timestamp_s: i64
+}
+
+@derive(std.Json)
+pub struct DownloadItem {
+    pub filename: str
+    pub url: str
+    pub bytes: u64
+    pub status: str
+}
+
+@derive(std.Json)
+pub struct BrowserSettings {
+    pub search_engine: str = "duckduckgo"
+    pub homepage: str = "about:home"
+    pub https_only: bool = true
+    pub block_ads: bool = true
+    pub strip_trackers: bool = true
+    pub dark_mode: bool = true
+    pub do_not_track: bool = true
+}
+
+@derive(std.Json)
+pub struct BrowserData {
+    pub bookmarks: Vec<Bookmark>
+    pub history: Vec<HistoryEntry>
+    pub downloads: Vec<DownloadItem>
+    pub settings: BrowserSettings
+    pub vault: BrowserVault
+    pub custom_rules: Vec<str>
+}
+
+pub fn BrowserData.default_data() -> BrowserData {
+        let bookmarks: Vec<Bookmark> = []
+        bookmarks.push(Bookmark { title: "Blood Lang", url: "https://blood-lang.org", folder: "Bar" })
+        bookmarks.push(Bookmark { title: "DuckDuckGo", url: "https://html.duckduckgo.com/html/", folder: "Bar" })
+        bookmarks.push(Bookmark { title: "Hacker News", url: "https://news.ycombinator.com", folder: "Bar" })
+        bookmarks.push(Bookmark { title: "Wikipedia", url: "https://en.wikipedia.org/wiki/Main_Page", folder: "Bar" })
+        bookmarks.push(Bookmark { title: "GitHub", url: "https://github.com/anomalyco/blood", folder: "Bar" })
+        bookmarks.push(Bookmark { title: "Shield", url: "about:shield", folder: "Bar" })
+        bookmarks.push(Bookmark { title: "Add-ons", url: "about:extensions", folder: "Bar" })
+        bookmarks.push(Bookmark { title: "Vault", url: "about:vault", folder: "Bar" })
+
+        BrowserData {
+            bookmarks: move bookmarks,
+            history: [],
+            downloads: [],
+            settings: BrowserSettings {},
+            vault: BrowserVault.new(),
+            custom_rules: [],
+        }
+    }
+
+pub fn BrowserData.is_bookmarked(d: BrowserData, url: str) -> bool {
+    for i in 0u64..d.bookmarks.len() {
+        if d.bookmarks[i].url == url {
+            return true
+        }
+    }
+    false
+}
+
+pub fn BrowserData.toggle_bookmark(mut d: BrowserData, title: str, url: str) -> bool {
+    for i in 0u64..d.bookmarks.len() {
+        if d.bookmarks[i].url == url {
+            let _ = d.bookmarks.remove(i) catch { NotFound => return false }
+            return false
+        }
+    }
+    let clean_title = if title.is_empty() { url.clone() } else { title.clone() }
+    d.bookmarks.push(Bookmark {
+        title: move clean_title,
+        url: url.clone(),
+        folder: "Bar",
+    })
+    true
+}
+
+pub fn BrowserData.remove_bookmark(mut d: BrowserData, idx: u64) -> bool {
+    if idx < d.bookmarks.len() {
+        let _ = d.bookmarks.remove(idx) catch { NotFound => return false }
+        return true
+    }
+    false
+}
+
+pub fn BrowserData.clear_history(mut d: BrowserData) {
+    d.history.clear()
+}
+
+pub fn BrowserData.add_history(mut d: BrowserData, title: str, url: str, timestamp_s: i64) {
+    let low = std.text.ascii_lower_str(url)
+    if low.starts_with("about:") || low.starts_with("reader:") {
+        return
+    }
+    if d.history.len() > 0 {
+        let last = d.history.len() - 1
+        if d.history[last].url == url {
+            d.history[last].title = title.clone()
+            d.history[last].timestamp_s = timestamp_s
+            return
+        }
+    }
+    d.history.push(HistoryEntry {
+        title: title.clone(),
+        url: url.clone(),
+        timestamp_s: timestamp_s,
+    })
+    if d.history.len() > 200 {
+        let _ = d.history.remove(0) catch { NotFound => return }
+    }
+}
+
+pub fn BrowserData.add_download(mut d: BrowserData, filename: str, url: str, bytes: u64, status: str) {
+    d.downloads.push(DownloadItem {
+        filename: filename.clone(),
+        url: url.clone(),
+        bytes: bytes,
+        status: status.clone(),
+    })
+}
+
+pub fn BrowserData.save_to_file(d: BrowserData, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let json = std.json.encode(d)
+    let tmp = path.clone()
+    tmp.push(".tmp")
+    std.sys.write_text(tmp, json)?
+    std.sys.write_text(path, json)?
+}
+
+pub fn BrowserData.load_or_default(path: str) -> BrowserData needs { std.sys.Fs } {
+        if !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }) {
+            return BrowserData.default_data()
+        }
+        let raw = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => return BrowserData.default_data(), std.Malformed { .. } => return BrowserData.default_data() }
+        std.json.decode<BrowserData>(raw) catch { std.json.Bad { .. } => BrowserData.default_data() }
+}
+
+/// Resolves user omnibox input into a URL (either direct URL, about: page, or search query).
+pub fn resolve_omnibox_input(input: str, search_engine: str, https_only: bool) -> str {
+    let s = input.trim()
+    if s.is_empty() {
+        return "about:home"
+    }
+    let low = std.text.ascii_lower_str(s)
+    if low.starts_with("about:") || low.starts_with("reader:") || low.starts_with("https://") {
+        return s.clone()
+    }
+    if low.starts_with("http://") {
+        if https_only && !low.starts_with("http://localhost") && !low.starts_with("http://127.0.0.1") {
+            let tail: view str = s[7..]
+            let out = "https://"
+            out.push(tail)
+            return move out
+        }
+        return s.clone()
+    }
+    // Check if it looks like a domain or host (no spaces, contains '.' or starts with localhost)
+    if !s.contains(" ") && (s.contains(".") || low.starts_with("localhost")) {
+        let scheme = if low.starts_with("localhost") || low.starts_with("127.0.0.1") { "http://" } else { "https://" }
+        let out = scheme.clone()
+        out.push(s)
+        return move out
+    }
+    // Otherwise route to privacy search engine
+    let q = url_encode_query(s)
+    match search_engine {
+        "startpage" => {
+            let out = "https://www.startpage.com/sp/search?query="
+            out.push(q)
+            move out
+        }
+        "brave" => {
+            let out = "https://search.brave.com/search?q="
+            out.push(q)
+            move out
+        }
+        "github" => {
+            let out = "https://github.com/search?q="
+            out.push(q)
+            move out
+        }
+        _ => {
+            let out = "https://html.duckduckgo.com/html/?q="
+            out.push(q)
+            move out
+        }
+    }
+}
+
+priv fn url_encode_query(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == ' ' {
+            out.push_byte('+')
+        } else if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex_digit(b >> 4))
+            out.push_byte(hex_digit(b & 15))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn hex_digit(v: u8) -> u8 {
+    if v < 10 { '0' + v } else { 'A' + (v - 10) }
+}
+
+test "storage persists to MemFs and resolves omnibox queries" {
+    provide { std.sys.MemFs } {
+        let d = BrowserData.default_data()
+        assert d.is_bookmarked("https://blood-lang.org")
+        d.add_history("Blood", "https://blood-lang.org", 100)
+        d.save_to_file("/state.json")?
+        let loaded = BrowserData.load_or_default("/state.json")
+        assert loaded.history.len() == 1
+        assert loaded.bookmarks.len() == d.bookmarks.len()
+    }
+    assert resolve_omnibox_input("example.com", "duckduckgo", true) == "https://example.com"
+    assert resolve_omnibox_input("http://example.com", "duckduckgo", true) == "https://example.com"
+    assert resolve_omnibox_input("HTTP://EXAMPLE.COM", "duckduckgo", true) == "https://EXAMPLE.COM"
+    assert resolve_omnibox_input("HTTPS://blood-lang.org", "duckduckgo", true) == "HTTPS://blood-lang.org"
+    assert resolve_omnibox_input("ABOUT:HOME", "duckduckgo", true) == "ABOUT:HOME"
+    assert resolve_omnibox_input("blood lang", "duckduckgo", true) == "https://html.duckduckgo.com/html/?q=blood+lang"
+}

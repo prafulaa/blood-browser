@@ -1,0 +1,128 @@
+namespace blood_browser
+
+/// Parsed RGB color for the pure-Blood CSS/Layout engine.
+@derive(Copy, Eq)
+pub struct RgbColor {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+}
+
+/// Resolved visual style properties for a document block.
+@derive(Copy, Eq)
+pub struct StyleProps {
+    pub has_fg: bool
+    pub fg: RgbColor
+    pub has_bg: bool
+    pub bg: RgbColor
+    pub hidden: bool
+    pub bold: bool
+    pub center: bool
+}
+
+pub fn StyleProps.default_style() -> StyleProps {
+    StyleProps {
+        has_fg: false,
+        fg: RgbColor { r: 232, g: 234, b: 237 },
+        has_bg: false,
+        bg: RgbColor { r: 28, g: 29, b: 33 },
+        hidden: false,
+        bold: false,
+        center: false,
+    }
+}
+
+/// Parses inline CSS declarations (e.g. "color: #ff0000; display: none; font-weight: bold").
+pub fn parse_inline_style(css: str) -> StyleProps {
+    let st = StyleProps.default_style()
+    let decls = css.split(";")
+    for i in 0u64..decls.len() {
+        let d = decls[i].trim()
+        if d.is_empty() {
+            continue
+        }
+        let colon = d.find(":") catch { NotFound => continue }
+        let prop = std.text.ascii_lower_str(d[0..colon].clone()).trim()
+        let val = std.text.ascii_lower_str(d[(colon + 1)..].clone()).trim()
+        if prop == "display" && val == "none" {
+            st.hidden = true
+        } else if prop == "visibility" && val == "hidden" {
+            st.hidden = true
+        } else if prop == "font-weight" && (val == "bold" || val == "600" || val == "700" || val == "800") {
+            st.bold = true
+        } else if prop == "text-align" && val == "center" {
+            st.center = true
+        } else if prop == "color" {
+            if parse_css_color(val) is .Some(c) {
+                st.has_fg = true
+                st.fg = c
+            }
+        } else if prop == "background-color" || prop == "background" {
+            if parse_css_color(val) is .Some(c) {
+                st.has_bg = true
+                st.bg = c
+            }
+        }
+    }
+    st
+}
+
+/// Parses a hex (#rgb, #rrggbb) or basic named CSS color.
+pub fn parse_css_color(raw: str) -> Option<RgbColor> {
+    let s = std.text.ascii_lower_str(raw.trim())
+    if s.starts_with("#") {
+        let hex = s[1..].clone()
+        if hex.len() == 6 {
+            let r = parse_hex_pair(hex, 0)
+            let g = parse_hex_pair(hex, 2)
+            let b = parse_hex_pair(hex, 4)
+            return .Some(RgbColor { r: r, g: g, b: b })
+        }
+        if hex.len() == 3 {
+            let r = hex_val(hex.byte(0)) * 17
+            let g = hex_val(hex.byte(1)) * 17
+            let b = hex_val(hex.byte(2)) * 17
+            return .Some(RgbColor { r: r, g: g, b: b })
+        }
+        return .None
+    }
+    match s {
+        "white" => .Some(RgbColor { r: 255, g: 255, b: 255 }),
+        "black" => .Some(RgbColor { r: 0, g: 0, b: 0 }),
+        "red" => .Some(RgbColor { r: 239, g: 68, b: 68 }),
+        "green" => .Some(RgbColor { r: 52, g: 168, b: 83 }),
+        "blue" => .Some(RgbColor { r: 96, g: 165, b: 250 }),
+        "gray" | "grey" => .Some(RgbColor { r: 154, g: 160, b: 166 }),
+        "yellow" => .Some(RgbColor { r: 250, g: 204, b: 21 }),
+        "orange" => .Some(RgbColor { r: 249, g: 115, b: 22 }),
+        "purple" => .Some(RgbColor { r: 168, g: 85, b: 247 }),
+        "cyan" => .Some(RgbColor { r: 34, g: 211, b: 238 }),
+        _ => .None,
+    }
+}
+
+priv fn parse_hex_pair(hex: str, off: u64) -> u8 {
+    hex_val(hex.byte(off)) * 16 + hex_val(hex.byte(off + 1))
+}
+
+priv fn hex_val(b: u8) -> u8 {
+    if b >= '0' && b <= '9' {
+        b - '0'
+    } else if b >= 'a' && b <= 'f' {
+        10 + (b - 'a')
+    } else if b >= 'A' && b <= 'F' {
+        10 + (b - 'A')
+    } else {
+        0
+    }
+}
+
+test "css engine parses inline styles and colors" {
+    let st = parse_inline_style("color: #ff8800; display: none; font-weight: bold; text-align: center")
+    assert st.hidden
+    assert st.bold
+    assert st.center
+    assert st.has_fg
+    assert st.fg.r == 255 && st.fg.g == 136 && st.fg.b == 0
+    assert parse_css_color("green") is .Some(_)
+}
