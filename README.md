@@ -17,6 +17,16 @@ A fast, zero-ad, zero-tracker native Windows desktop browser built with **[Blood
   - Console-free (`-Wl,/SUBSYSTEM:WINDOWS`), DPI-aware, dark-mode DWM title bar, custom crimson shield/droplet icon (`native/app.ico`), vector toolbar icons, connected Chrome/Edge-style tab strip, pill omnibox, symmetrical 4×2 Quick Dial grid, and slide-over drawers.
   - **Keyboard Shortcuts:** `Ctrl+T` (New Tab), `Ctrl+Shift+N` (Private Tab), `Ctrl+W` (Close Tab), `Ctrl+Tab` / `Ctrl+Shift+Tab` (Switch Tabs), `Ctrl+L` / `Alt+D` / `F6` (Focus Omnibox), `Ctrl+A` (Select All), `Ctrl+R` / `F5` (Reload), `Alt+Left` / `Alt+Right` (Back/Forward), `Ctrl+D` (Bookmark), `Ctrl+H` (History), `Ctrl+J` (Downloads), `Ctrl+F` (Find).
 
+## Install (Windows)
+
+Run in PowerShell (zero-UAC, SHA-256 verified, adds Start Menu/Desktop shortcuts, `PATH`, and Apps & Features uninstaller):
+
+```powershell
+irm https://raw.githubusercontent.com/prafulaa/blood-browser/main/install.ps1 | iex
+```
+
+Or download `blood-browser.exe` directly from the [latest release](https://github.com/prafulaa/blood-browser/releases/latest).
+
 ## Build & Test
 
 Requires **Blood `v0.0.30+`**, **LLVM/Clang 16+**, **MSVC Build Tools**, and **Windows SDK**.
