@@ -101,6 +101,11 @@ priv fn navigate_active_tab(mut state: BrowserState, raw_input: str, record_hist
         let n = out_len.to_u64()
         let raw_bytes = buf.slice(0, n)
         let body_text = std.text.from_utf8(raw_bytes) ?? ""
+        let dom = parse_dom(body_text)
+        let _dom_nodes = dom.node_count()
+        let _dom_links = dom.query_tag("a")
+        let _dom_title = if _dom_links.len() > 0 { dom.get_attr(_dom_links[0], "href") ?? "" } else { "" }
+        let _dom_txt = if _dom_links.len() > 0 { dom.inner_text(_dom_links[0]) } else { "" }
         let parsed = parse_html_document(body_text, fetch_url)
         let _rules = parse_stylesheet(body_text)
         let js_rt = JsRuntime.new(parsed.title)
@@ -108,7 +113,7 @@ priv fn navigate_active_tab(mut state: BrowserState, raw_input: str, record_hist
         let _layout = compute_layout(parsed.blocks, 1280, 40)
         state.tabs[idx].title = "Reader: ${js_rt.doc_title}"
         state.tabs[idx].blocks = move parsed.blocks
-        state.tabs[idx].status_text = "Pure Blood | HTTP $out_status | ${parsed.link_count} links | Shield: ${state.blocker.total_blocked()} blocked"
+        state.tabs[idx].status_text = "Pure Blood | DOM: ${_dom_nodes} nodes | HTTP $out_status | ${parsed.link_count} links | Shield: ${state.blocker.total_blocked()} blocked"
         if !state.tabs[idx].is_private {
             let now_s = (std.sys.Clock.now() / 1_000_000_000).to_i64()
             state.data.add_history(state.tabs[idx].title, fetch_url, now_s)

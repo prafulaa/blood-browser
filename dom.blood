@@ -1,0 +1,277 @@
+namespace blood_browser
+
+/// A key-value HTML attribute on a DOM element node.
+pub struct DomAttr {
+    pub name: str
+    pub value: str
+}
+
+/// A node in the arena-backed DOM tree (no recursive RC or heap-cycle overhead).
+pub struct DomNode {
+    pub id: u64
+    pub parent: Option<u64>
+    pub children: Vec<u64>
+    pub tag: str
+    pub attrs: Vec<DomAttr>
+    pub text: str
+    pub is_text: bool
+    pub is_hidden: bool
+}
+
+/// Arena-allocated DOM tree built from raw HTML markup.
+pub struct DomTree {
+    pub nodes: Vec<DomNode>
+}
+
+pub fn DomTree.new() -> DomTree {
+    let nodes: Vec<DomNode> = []
+    nodes.push(DomNode {
+        id: 0,
+        parent: .None,
+        children: [],
+        tag: "#document",
+        attrs: [],
+        text: "",
+        is_text: false,
+        is_hidden: false,
+    })
+    DomTree { nodes: move nodes }
+}
+
+pub fn DomTree.node_count(t: DomTree) -> u64 {
+    t.nodes.len()
+}
+
+pub fn DomTree.get_attr(t: DomTree, node_id: u64, name: str) -> Option<str> {
+    if node_id >= t.nodes.len() {
+        return .None
+    }
+    let want = std.text.ascii_lower_str(name)
+    let attrs = t.nodes[node_id].attrs
+    for i in 0u64..attrs.len() {
+        if attrs[i].name == want {
+            return .Some(attrs[i].value.clone())
+        }
+    }
+    .None
+}
+
+pub fn DomTree.query_tag(t: DomTree, tag: str) -> Vec<u64> {
+    let want = std.text.ascii_lower_str(tag)
+    let out: Vec<u64> = []
+    for i in 0u64..t.nodes.len() {
+        if !t.nodes[i].is_text && t.nodes[i].tag == want {
+            out.push(t.nodes[i].id)
+        }
+    }
+    move out
+}
+
+pub fn DomTree.inner_text(t: DomTree, node_id: u64) -> str {
+    if node_id >= t.nodes.len() {
+        return ""
+    }
+    let buf = std.bytes.Bytes.new()
+    collect_text(t, node_id, mut buf)
+    (buf.to_str() ?? "").trim().clone()
+}
+
+priv fn collect_text(t: DomTree, node_id: u64, mut out: std.bytes.Bytes) {
+    if node_id >= t.nodes.len() || t.nodes[node_id].is_hidden {
+        return
+    }
+    if t.nodes[node_id].is_text {
+        out.push_str(t.nodes[node_id].text)
+        return
+    }
+    let ch = t.nodes[node_id].children
+    for i in 0u64..ch.len() {
+        collect_text(t, ch[i], mut out)
+    }
+}
+
+priv fn is_void_tag(tag: str) -> bool {
+    match tag {
+        "area" | "base" | "br" | "col" | "embed" | "hr" | "img"
+        | "input" | "link" | "meta" | "param" | "source" | "track" | "wbr" => true,
+        _ => false,
+    }
+}
+
+priv fn parse_tag_attrs(raw_attrs: str) -> Vec<DomAttr> {
+    let out: Vec<DomAttr> = []
+    let pos: u64 = 0
+    let len = raw_attrs.len()
+    while pos < len {
+        // skip whitespace
+        while pos < len && (raw_attrs.byte(pos) == ' ' || raw_attrs.byte(pos) == '\t' || raw_attrs.byte(pos) == '\n' || raw_attrs.byte(pos) == '\r' || raw_attrs.byte(pos) == '/') {
+            pos += 1
+        }
+        if pos >= len {
+            break
+        }
+        let n_start = pos
+        while pos < len && raw_attrs.byte(pos) != '=' && raw_attrs.byte(pos) != ' ' && raw_attrs.byte(pos) != '\t' && raw_attrs.byte(pos) != '\n' && raw_attrs.byte(pos) != '/' {
+            pos += 1
+        }
+        if pos == n_start {
+            pos += 1
+            continue
+        }
+        let name = std.text.ascii_lower_str(raw_attrs[n_start..pos].clone())
+        let val = ""
+        while pos < len && (raw_attrs.byte(pos) == ' ' || raw_attrs.byte(pos) == '\t') {
+            pos += 1
+        }
+        if pos < len && raw_attrs.byte(pos) == '=' {
+            pos += 1
+            while pos < len && (raw_attrs.byte(pos) == ' ' || raw_attrs.byte(pos) == '\t') {
+                pos += 1
+            }
+            if pos < len && (raw_attrs.byte(pos) == '"' || raw_attrs.byte(pos) == '\'') {
+                let q = raw_attrs.byte(pos)
+                pos += 1
+                let v_start = pos
+                while pos < len && raw_attrs.byte(pos) != q {
+                    pos += 1
+                }
+                val = raw_attrs[v_start..pos].clone()
+                if pos < len {
+                    pos += 1
+                }
+            } else {
+                let v_start = pos
+                while pos < len && raw_attrs.byte(pos) != ' ' && raw_attrs.byte(pos) != '\t' && raw_attrs.byte(pos) != '\n' {
+                    pos += 1
+                }
+                val = raw_attrs[v_start..pos].clone()
+            }
+        }
+        out.push(DomAttr { name: move name, value: move val })
+    }
+    move out
+}
+
+/// Parses HTML markup into a real parent/children arena-backed DomTree.
+pub fn parse_dom(html: str) -> DomTree {
+    let tree = DomTree.new()
+    let stack: Vec<u64> = []
+    stack.push(0)
+
+    let pos: u64 = 0
+    let len = html.len()
+    let text_buf = std.bytes.Bytes.new()
+
+    while pos < len {
+        let ch = html.byte(pos)
+        if ch == '<' {
+            // Flush text node into current open parent
+            if !text_buf.is_empty() {
+                let txt = text_buf.to_str() ?? ""
+                text_buf.clear()
+                if !txt.trim().is_empty() {
+                    let parent_id = stack[stack.len() - 1]
+                    let nid = tree.nodes.len()
+                    tree.nodes.push(DomNode {
+                        id: nid,
+                        parent: .Some(parent_id),
+                        children: [],
+                        tag: "#text",
+                        attrs: [],
+                        text: move txt,
+                        is_text: true,
+                        is_hidden: false,
+                    })
+                    tree.nodes[parent_id].children.push(nid)
+                }
+            }
+
+            // Skip comment
+            if html[pos..].starts_with("<!--") {
+                if (try html[pos..].find("-->")) is .Ok(c_end) {
+                    pos += c_end + 3
+                    continue
+                }
+                break
+            }
+
+            let gt = html.find_from(">", pos) catch { NotFound => break }
+            let inside = html[(pos + 1)..gt].trim()
+            if inside.is_empty() || inside.starts_with("!") || inside.starts_with("?") {
+                pos = gt + 1
+                continue
+            }
+
+            // Closing tag
+            if inside.starts_with("/") {
+                let cname = std.text.ascii_lower_str(inside[1..].trim())
+                // Pop back to matching tag if present on stack
+                let s_len = stack.len()
+                let match_idx = s_len
+                for rev in 0u64..(s_len - 1) {
+                    let idx = s_len - 1 - rev
+                    let nid = stack[idx]
+                    if tree.nodes[nid].tag == cname {
+                        match_idx = idx
+                        break
+                    }
+                }
+                if match_idx < s_len {
+                    while stack.len() > match_idx {
+                        let _ = stack.pop() catch { NotFound => break }
+                    }
+                }
+                pos = gt + 1
+                continue
+            }
+
+            // Opening / self-closing tag
+            let self_close = inside.ends_with("/")
+            let sp = inside.find(" ") catch { NotFound => inside.len() }
+            let raw_tag = inside[0..sp].clone()
+            let tname = std.text.ascii_lower_str(raw_tag.replace("/", ""))
+            let attr_str = if sp < inside.len() { inside[sp..].clone() } else { "" }
+            let attrs = parse_tag_attrs(attr_str)
+
+            let hidden = tname == "script" || tname == "style" || tname == "noscript"
+            let parent_id = stack[stack.len() - 1]
+            let nid = tree.nodes.len()
+            tree.nodes.push(DomNode {
+                id: nid,
+                parent: .Some(parent_id),
+                children: [],
+                tag: tname.clone(),
+                attrs: move attrs,
+                text: "",
+                is_text: false,
+                is_hidden: hidden,
+            })
+            tree.nodes[parent_id].children.push(nid)
+
+            if !self_close && !is_void_tag(tname) {
+                stack.push(nid)
+            }
+            pos = gt + 1
+        } else {
+            text_buf.push_byte(ch)
+            pos += 1
+        }
+    }
+    move tree
+}
+
+test "DOM arena builds nested tree, parses attrs, queries tags, and hides scripts" {
+    let html = "<html><head><title>Blood DOM</title><script>var x=1;</script></head><body><main><h1>Hello</h1><a href=\"https://blood-lang.org\" class=\"btn\">Docs</a><br/><p>World</p></main></body></html>"
+    let tree = parse_dom(html)
+    assert tree.node_count() > 8
+    let links = tree.query_tag("a")
+    assert links.len() == 1
+    assert tree.get_attr(links[0], "href") is .Some(_)
+    assert tree.inner_text(links[0]) == "Docs"
+    let h1s = tree.query_tag("h1")
+    assert h1s.len() == 1
+    assert tree.inner_text(h1s[0]) == "Hello"
+    let scripts = tree.query_tag("script")
+    assert scripts.len() == 1
+    assert tree.inner_text(scripts[0]) == ""
+}
