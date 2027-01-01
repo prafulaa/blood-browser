@@ -31,4 +31,3 @@ blood build --release -o blood-browser.exe
 ## Credits & Attribution
 
 - **[Blood Language (`anomalyco/blood`)](https://github.com/anomalyco/blood)** by Kit Langton & the Anomaly team — compiler, standard library, and language powering Blood Browser.
-- **[FTLC (`rysana-os/ftlc`)](https://github.com/rysana-os/ftlc)** by Rysana — referenced for zero-pipeline native compiler design inspiration.
