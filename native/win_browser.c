@@ -700,11 +700,11 @@ static void paint_browser(WinBrowserState* st, HWND hwnd) {
 
     fill_rect_solid(hdc, client, c_bg);
 
-    // 1. Tab Strip
+    // 1. Single-Row Chrome/Edge Frameless Tab Strip (includes window controls on right)
     RECT r_ts = {0, 0, W, 40};
     fill_rect_solid(hdc, r_ts, c_tabstrip);
 
-    int tx = 8, max_tabs_x = W - 130;
+    int tx = 8, max_tabs_x = W - 260;
     for (int i = 0; i < st->tab_count; i++) {
         int tw = 210;
         if (st->tab_count > 4) {
@@ -749,10 +749,35 @@ static void paint_browser(WinBrowserState* st, HWND hwnd) {
     draw_plus_icon(hdc, r_newtab, c_text);
     add_hitbox(st, r_newtab, BB_EV_NEW_TAB, 0, NULL);
 
-    RECT r_priv = {W - 114, 9, W - 10, 33};
-    draw_round_rect(hdc, r_priv, 20, st->is_private ? RGB(109, 40, 217) : c_toolbar, c_border);
+    // Right-aligned Private pill + Minimize / Maximize / Close window controls
+    RECT r_priv = {W - 246, 8, W - 148, 32};
+    draw_round_rect(hdc, r_priv, 18, st->is_private ? RGB(109, 40, 217) : c_toolbar, c_border);
     draw_text_utf8(hdc, st->is_private ? "InPrivate" : "+ Private", r_priv, st->is_private ? RGB(255,255,255) : c_muted, st->font_sm, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     add_hitbox(st, r_priv, BB_EV_NEW_PRIVATE_TAB, 0, NULL);
+
+    // Minimize
+    RECT r_min = {W - 138, 0, W - 92, 40};
+    if (PtInRect(&r_min, st->mouse_pt)) fill_rect_solid(hdc, r_min, c_hover);
+    draw_line(hdc, W - 120, 20, W - 110, 20, c_text);
+    add_hitbox(st, r_min, BB_WIN_MIN, 0, NULL);
+
+    // Maximize / Restore
+    RECT r_max = {W - 92, 0, W - 46, 40};
+    if (PtInRect(&r_max, st->mouse_pt)) fill_rect_solid(hdc, r_max, c_hover);
+    {
+        HPEN pen = CreatePen(PS_SOLID, 1, c_text);
+        HGDIOBJ op = SelectObject(hdc, pen);
+        HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        Rectangle(hdc, W - 74, 15, W - 64, 25);
+        SelectObject(hdc, ob); SelectObject(hdc, op); DeleteObject(pen);
+    }
+    add_hitbox(st, r_max, BB_WIN_MAX, 0, NULL);
+
+    // Close
+    RECT r_x = {W - 46, 0, W, 40};
+    if (PtInRect(&r_x, st->mouse_pt)) fill_rect_solid(hdc, r_x, RGB(232, 17, 35));
+    draw_close_icon(hdc, r_x, PtInRect(&r_x, st->mouse_pt) ? RGB(255,255,255) : c_text);
+    add_hitbox(st, r_x, BB_WIN_CLOSE, 0, NULL);
 
     // 2. Toolbar
     RECT r_tb = {0, 40, W, 86};
@@ -1083,6 +1108,44 @@ static int handle_browser_shortcut(WinBrowserState* st, WPARAM vk) {
 static LRESULT CALLBACK browser_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     WinBrowserState* st = (WinBrowserState*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     switch (msg) {
+        case WM_NCCALCSIZE:
+            if (wParam == TRUE) {
+                if (IsZoomed(hwnd)) {
+                    NCCALCSIZE_PARAMS* p = (NCCALCSIZE_PARAMS*)lParam;
+                    p->rgrc[0].top += 8;
+                    p->rgrc[0].left += 8;
+                    p->rgrc[0].right -= 8;
+                    p->rgrc[0].bottom -= 8;
+                }
+                return 0;
+            }
+            break;
+        case WM_NCHITTEST:
+            if (st) {
+                POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                ScreenToClient(hwnd, &pt);
+                RECT rc;
+                GetClientRect(hwnd, &rc);
+                int b = 6;
+                if (!IsZoomed(hwnd)) {
+                    if (pt.y < b && pt.x < b) return HTTOPLEFT;
+                    if (pt.y < b && pt.x >= rc.right - b) return HTTOPRIGHT;
+                    if (pt.y >= rc.bottom - b && pt.x < b) return HTBOTTOMLEFT;
+                    if (pt.y >= rc.bottom - b && pt.x >= rc.right - b) return HTBOTTOMRIGHT;
+                    if (pt.y < b) return HTTOP;
+                    if (pt.y >= rc.bottom - b) return HTBOTTOM;
+                    if (pt.x < b) return HTLEFT;
+                    if (pt.x >= rc.right - b) return HTRIGHT;
+                }
+                if (pt.y >= 0 && pt.y < 40) {
+                    int on_btn = 0;
+                    for (int i = 0; i < st->hitbox_count; i++) {
+                        if (PtInRect(&st->hitboxes[i].rc, pt)) { on_btn = 1; break; }
+                    }
+                    if (!on_btn) return HTCAPTION;
+                }
+            }
+            break;
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: if (st) paint_browser(st, hwnd); return 0;
         case WM_CTLCOLOREDIT:
@@ -1130,7 +1193,11 @@ static LRESULT CALLBACK browser_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
                 for (int i = 0; i < st->hitbox_count; i++) {
                     if (PtInRect(&st->hitboxes[i].rc, pt)) {
-                        queue_event(st, st->hitboxes[i].ev_type, st->hitboxes[i].ev_idx, st->hitboxes[i].payload);
+                        int et = st->hitboxes[i].ev_type;
+                        if (et == BB_WIN_MIN) { ShowWindow(hwnd, SW_MINIMIZE); return 0; }
+                        if (et == BB_WIN_MAX) { ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE); return 0; }
+                        if (et == BB_WIN_CLOSE) { PostMessageW(hwnd, WM_CLOSE, 0, 0); return 0; }
+                        queue_event(st, et, st->hitboxes[i].ev_idx, st->hitboxes[i].payload);
                         return 0;
                     }
                 }
@@ -1174,8 +1241,9 @@ uint64_t blood_browser_init_window(const char* title, size_t title_len) {
     wc.lpszClassName = L"BloodBrowserWnd";
     RegisterClassExW(&wc);
 
-    st->hwnd = CreateWindowExW(0, L"BloodBrowserWnd", L"Blood Browser", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                               CW_USEDEFAULT, CW_USEDEFAULT, 1320, 860, NULL, NULL, hInst, NULL);
+    st->hwnd = CreateWindowExW(0, L"BloodBrowserWnd", L"Blood Browser",
+                               WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_VISIBLE,
+                               120, 80, 1320, 860, NULL, NULL, hInst, NULL);
     if (!st->hwnd) { free(st); return 0; }
     SetWindowLongPtrW(st->hwnd, GWLP_USERDATA, (LONG_PTR)st);
 

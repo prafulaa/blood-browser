@@ -33,6 +33,10 @@ enum {
     BB_EV_SUBRESOURCE_BLOCKED = 21,
 };
 
+#define BB_WIN_MIN 100
+#define BB_WIN_MAX 101
+#define BB_WIN_CLOSE 102
+
 uint64_t blood_browser_init_window(const char* title, size_t title_len);
 int32_t blood_browser_poll_event(uint64_t handle, int32_t* ev_type, int32_t* ev_idx, char* text_buf, int32_t text_cap, int32_t* text_len);
 void blood_browser_begin_frame(
