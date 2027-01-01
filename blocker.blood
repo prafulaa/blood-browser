@@ -57,6 +57,26 @@ pub fn AdBlocker.block_host(mut b: AdBlocker, host: str) {
     b.custom_blocked_hosts.push(move low)
 }
 
+pub fn AdBlocker.add_filter_rule(mut b: AdBlocker, rule: str) {
+    let r = rule.trim()
+    if r.is_empty() || r.starts_with("!") {
+        return
+    }
+    if r.starts_with("@@||") {
+        let rest = r[4..].clone()
+        let end = rest.find("^") catch { NotFound => rest.len() }
+        b.allow_host(rest[0..end].clone())
+        return
+    }
+    if r.starts_with("||") {
+        let rest = r[2..].clone()
+        let end = rest.find("^") catch { NotFound => rest.len() }
+        b.block_host(rest[0..end].clone())
+        return
+    }
+    b.block_host(r)
+}
+
 pub fn AdBlocker.check_url(mut b: AdBlocker, url: str) -> BlockDecision {
     if !b.enabled {
         return BlockDecision.Allow
@@ -174,8 +194,12 @@ priv fn is_ad_host(host: str) -> bool {
         "googlesyndication.com",
         "googleadservices.com",
         "adservice.google.com",
+        "static.doubleclick.net",
+        "tpc.googlesyndication.com",
+        "partner.googleadservices.com",
         "adnxs.com",
         "criteo.com",
+        "criteo.net",
         "outbrain.com",
         "taboola.com",
         "amazon-adsystem.com",
@@ -189,6 +213,24 @@ priv fn is_ad_host(host: str) -> bool {
         "media.net",
         "bidswitch.net",
         "casalemedia.com",
+        "ads.twitter.com",
+        "static.ads-twitter.com",
+        "ads.tiktok.com",
+        "ads.reddit.com",
+        "alb.reddit.com",
+        "ads.linkedin.com",
+        "popads.net",
+        "popcash.net",
+        "propellerads.com",
+        "exoclick.com",
+        "juicyads.com",
+        "coinhive.com",
+        "cryptoloot.pro",
+        "jnn-pa.googleapis.com",
+        "2mdn.net",
+        "admob.com",
+        "unityads.unity3d.com",
+        "applovin.com",
     ]
     for i in 0u64..domains.len() {
         if host_matches(host, domains[i]) {
@@ -216,6 +258,18 @@ priv fn is_tracker_host(host: str) -> bool {
         "newrelic.com",
         "sentry.io",
         "bugsnag.com",
+        "snap.licdn.com",
+        "sc-static.net",
+        "ct.pinterest.com",
+        "analytics.tiktok.com",
+        "heapanalytics.com",
+        "branch.io",
+        "appsflyer.com",
+        "adjust.com",
+        "browser-intake-datadoghq.com",
+        "mouseflow.com",
+        "crazyegg.com",
+        "luckyorange.com",
     ]
     for i in 0u64..domains.len() {
         if host_matches(host, domains[i]) {
@@ -250,8 +304,9 @@ priv fn is_tracking_param(key: str) -> bool {
         return true
     }
     match key {
-        "fbclid" | "gclid" | "dclid" | "msclkid" | "yclid"
-        | "mc_cid" | "mc_eid" | "_ga" | "_gl" | "igshid" | "ref_src" => true,
+        "fbclid" | "gclid" | "gbraid" | "wbraid" | "dclid" | "msclkid" | "yclid"
+        | "mc_cid" | "mc_eid" | "_ga" | "_gl" | "igshid" | "ref_src"
+        | "si" | "spm" | "vero_id" | "oly_enc_id" | "oly_anon_id" => true,
         _ => false,
     }
 }
@@ -287,4 +342,15 @@ test "extract_host prevents query, fragment, and userinfo spoofing" {
     assert b.check_url("https://www.youtube.com/api/stats/ads?v=123") == BlockDecision.BlockAd
     assert b.check_url("https://www.youtube.com/get_midroll_info?ei=abc") == BlockDecision.BlockAd
     assert b.check_url("https://www.youtube.com/youtubei/v1/log_event") == BlockDecision.BlockTracker
+    assert b.check_url("https://coinhive.com/lib/coinhive.min.js") == BlockDecision.BlockAd
+    assert b.check_url("https://analytics.tiktok.com/i18n/pixel/events.js") == BlockDecision.BlockTracker
+}
+
+test "ad blocker supports EasyList filter and allow rules" {
+    let b = AdBlocker.new()
+    b.add_filter_rule("! comment")
+    b.add_filter_rule("||evil-ads.example^")
+    b.add_filter_rule("@@||trusted.example^")
+    assert b.check_url("https://sub.evil-ads.example/banner.js") == BlockDecision.BlockAd
+    assert b.check_url("https://trusted.example/page") == BlockDecision.Allow
 }

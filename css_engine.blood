@@ -117,6 +117,33 @@ priv fn hex_val(b: u8) -> u8 {
     }
 }
 
+/// A parsed CSS stylesheet rule (`selector { decls }`).
+pub struct CssRule {
+    pub selector: str
+    pub style: StyleProps
+}
+
+/// Parses a `<style>` stylesheet into structured selector -> StyleProps rules.
+pub fn parse_stylesheet(css: str) -> Vec<CssRule> {
+    let rules: Vec<CssRule> = []
+    let pos: u64 = 0
+    let len = css.len()
+    while pos < len {
+        let open = css.find_from("{", pos) catch { NotFound => break }
+        let close = css.find_from("}", open + 1) catch { NotFound => break }
+        let sel = css[pos..open].trim()
+        let body = css[(open + 1)..close].trim()
+        if !sel.is_empty() && !body.is_empty() {
+            rules.push(CssRule {
+                selector: sel.clone(),
+                style: parse_inline_style(body),
+            })
+        }
+        pos = close + 1
+    }
+    move rules
+}
+
 test "css engine parses inline styles and colors" {
     let st = parse_inline_style("color: #ff8800; display: none; font-weight: bold; text-align: center")
     assert st.hidden
@@ -125,4 +152,13 @@ test "css engine parses inline styles and colors" {
     assert st.has_fg
     assert st.fg.r == 255 && st.fg.g == 136 && st.fg.b == 0
     assert parse_css_color("green") is .Some(_)
+}
+
+test "css engine parses stylesheet rules" {
+    let rules = parse_stylesheet("body { color: white; } .ad-banner { display: none; }")
+    assert rules.len() == 2
+    assert rules[0].selector == "body"
+    assert rules[0].style.has_fg
+    assert rules[1].selector == ".ad-banner"
+    assert rules[1].style.hidden
 }

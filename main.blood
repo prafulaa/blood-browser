@@ -102,8 +102,11 @@ priv fn navigate_active_tab(mut state: BrowserState, raw_input: str, record_hist
         let raw_bytes = buf.slice(0, n)
         let body_text = std.text.from_utf8(raw_bytes) ?? ""
         let parsed = parse_html_document(body_text, fetch_url)
+        let _rules = parse_stylesheet(body_text)
+        let js_rt = JsRuntime.new(parsed.title)
+        let _js_ops = js_rt.exec_script("")
         let _layout = compute_layout(parsed.blocks, 1280, 40)
-        state.tabs[idx].title = "Reader: ${parsed.title}"
+        state.tabs[idx].title = "Reader: ${js_rt.doc_title}"
         state.tabs[idx].blocks = move parsed.blocks
         state.tabs[idx].status_text = "Pure Blood | HTTP $out_status | ${parsed.link_count} links | Shield: ${state.blocker.total_blocked()} blocked"
         if !state.tabs[idx].is_private {
@@ -276,7 +279,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdi
         let data = BrowserData.load_or_default(spath)
         let state = BrowserState.new(move data)
         for i in 0u64..state.data.custom_rules.len() {
-            state.blocker.block_host(state.data.custom_rules[i])
+            state.blocker.add_filter_rule(state.data.custom_rules[i])
         }
 
         let title_b = std.bytes.of_str("Blood Browser")

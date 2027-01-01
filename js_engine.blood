@@ -1,0 +1,108 @@
+namespace blood_browser
+
+/// Runtime state for Blood Browser's pure-Blood JavaScript subset interpreter.
+pub struct JsRuntime {
+    pub vars: Map<str, str>
+    pub doc_title: str
+    pub console_logs: Vec<str>
+}
+
+pub fn JsRuntime.new(initial_title: str) -> JsRuntime {
+    JsRuntime {
+        vars: Map.new(),
+        doc_title: initial_title.clone(),
+        console_logs: [],
+    }
+}
+
+/// Evaluates a safe subset of JavaScript statements (let/const/var, document.title, console.log).
+pub fn JsRuntime.exec_script(mut rt: JsRuntime, script: str) -> u64 {
+    let executed: u64 = 0
+    let lines = script.split(";")
+    for i in 0u64..lines.len() {
+        let stmt = lines[i].trim()
+        if stmt.is_empty() || stmt.starts_with("//") {
+            continue
+        }
+
+        // Variable declarations: let/const/var name = value
+        if stmt.starts_with("let ") || stmt.starts_with("const ") || stmt.starts_with("var ") {
+            let sp = stmt.find(" ") catch { NotFound => continue }
+            let rest = stmt[(sp + 1)..].trim()
+            if (try rest.find("=")) is .Ok(eq) {
+                let name = rest[0..eq].trim()
+                let rhs = rest[(eq + 1)..].trim()
+                let val = eval_js_expr(rt, rhs)
+                rt.vars.insert(name.clone(), move val)
+                executed += 1
+            }
+            continue
+        }
+
+        // document.title = ...
+        if stmt.starts_with("document.title") {
+            if (try stmt.find("=")) is .Ok(eq) {
+                let rhs = stmt[(eq + 1)..].trim()
+                rt.doc_title = eval_js_expr(rt, rhs)
+                executed += 1
+            }
+            continue
+        }
+
+        // console.log(...)
+        if stmt.starts_with("console.log(") && stmt.ends_with(")") {
+            let inner = stmt[12..(stmt.len() - 1)].trim()
+            let msg = eval_js_expr(rt, inner)
+            rt.console_logs.push(move msg)
+            executed += 1
+            continue
+        }
+    }
+    executed
+}
+
+priv fn eval_js_expr(rt: JsRuntime, expr: str) -> str {
+    let e = expr.trim()
+    if e.is_empty() {
+        return ""
+    }
+    // Quoted string literal
+    if (e.starts_with("\"") && e.ends_with("\"") && e.len() >= 2)
+        || (e.starts_with("'") && e.ends_with("'") && e.len() >= 2) {
+        return e[1..(e.len() - 1)].clone()
+    }
+    if e == "document.title" {
+        return rt.doc_title.clone()
+    }
+    // Simple binary '+' string/integer concatenation or addition
+    if (try e.find("+")) is .Ok(plus) {
+        let lhs = eval_js_expr(rt, e[0..plus].trim())
+        let rhs = eval_js_expr(rt, e[(plus + 1)..].trim())
+        let oa: Option<i64> = try std.num.parse_i64(lhs)
+        if oa is .Some(a) {
+            let ob: Option<i64> = try std.num.parse_i64(rhs)
+            if ob is .Some(b) {
+                let sum = a + b
+                return "$sum"
+            }
+        }
+        let out = lhs.clone()
+        out.push(rhs)
+        return move out
+    }
+    // Variable lookup
+    if rt.vars.get_cloned(e) is .Some(v) {
+        return move v
+    }
+    e.clone()
+}
+
+test "pure-Blood JS engine evaluates variables, arithmetic, document.title, and console.log" {
+    let rt = JsRuntime.new("Start")
+    let n = rt.exec_script("let x = 20; const y = 22; let sum = x + y; document.title = 'Blood JS'; console.log('ok');")
+    assert n == 5
+    assert rt.doc_title == "Blood JS"
+    assert rt.console_logs.len() == 1
+    assert rt.console_logs[0] == "ok"
+    assert rt.vars.get_cloned("sum") is .Some(_)
+}
