@@ -63,48 +63,63 @@ priv fn navigate_active_tab(mut state: BrowserState, raw_input: str, record_hist
         return
     }
 
-    // 100% Pure-Blood fetch + HTML + CSS + Layout engine (zero Chromium/WebView2)
-    let fetch_url = if cleaned.starts_with("reader:") { cleaned[7..].clone() } else { cleaned.clone() }
+    // Check ad & tracker shield before touching the network
+    let target_check = if cleaned.starts_with("reader:") { cleaned[7..].clone() } else { cleaned.clone() }
     if state.data.settings.block_ads && state.addons.is_enabled("ad-shield-pro") {
-        let decision = state.blocker.check_url(fetch_url)
+        let decision = state.blocker.check_url(target_check)
         if decision != BlockDecision.Allow {
             state.addons.record_action("ad-shield-pro")
             state.tabs[idx].title = "Blocked by Shield"
-            state.tabs[idx].status_text = "Blocked ad/tracker request: $fetch_url"
+            state.tabs[idx].status_text = "Blocked ad/tracker request: $target_check"
             let blks: Vec<DocBlock> = []
             blks.push(DocBlock { kind: BlockKind.Heading1, text: "Blocked by Ad & Tracker Shield", href: "" })
-            blks.push(DocBlock { kind: BlockKind.Paragraph, text: "Blood Browser blocked navigation to a known ad or tracker host: $fetch_url", href: "" })
+            blks.push(DocBlock { kind: BlockKind.Paragraph, text: "Blood Browser blocked navigation to a known ad or tracker host: $target_check", href: "" })
             blks.push(DocBlock { kind: BlockKind.Link, text: "Return to Home", href: "about:home" })
             state.tabs[idx].blocks = move blks
             return
         }
     }
-    let buf = Vec.filled<u8>(524288, 0)
-    let out_len: i32 = 0
-    let out_status: i32 = 0
-    let url_bytes = std.bytes.of_str(fetch_url)
-    let rc = WinGui.http_get(url_bytes.view_of(), mut buf.items.slice_mut(0, buf.len()), mut out_len, mut out_status)
-    if rc != 0 || out_len <= 0 {
-        state.tabs[idx].title = "Connection Error"
-        state.tabs[idx].status_text = "Pure Blood fetch failed ($rc, HTTP $out_status)"
-        let blks: Vec<DocBlock> = []
-        blks.push(DocBlock { kind: BlockKind.Heading1, text: "Could not load page", href: "" })
-        blks.push(DocBlock { kind: BlockKind.Paragraph, text: "URL: $fetch_url (error $rc, HTTP $out_status)", href: "" })
-        blks.push(DocBlock { kind: BlockKind.Link, text: "Return to Home", href: "about:home" })
-        state.tabs[idx].blocks = move blks
+
+    // Pure-Blood Reader Mode when prefixed with `reader:`
+    if cleaned.starts_with("reader:") {
+        let fetch_url = cleaned[7..].clone()
+        let buf = Vec.filled<u8>(524288, 0)
+        let out_len: i32 = 0
+        let out_status: i32 = 0
+        let url_bytes = std.bytes.of_str(fetch_url)
+        let rc = WinGui.http_get(url_bytes.view_of(), mut buf.items.slice_mut(0, buf.len()), mut out_len, mut out_status)
+        if rc != 0 || out_len <= 0 {
+            state.tabs[idx].title = "Connection Error"
+            state.tabs[idx].status_text = "Pure Blood fetch failed ($rc, HTTP $out_status)"
+            let blks: Vec<DocBlock> = []
+            blks.push(DocBlock { kind: BlockKind.Heading1, text: "Could not load page", href: "" })
+            blks.push(DocBlock { kind: BlockKind.Paragraph, text: "URL: $fetch_url (error $rc, HTTP $out_status)", href: "" })
+            blks.push(DocBlock { kind: BlockKind.Link, text: "Return to Home", href: "about:home" })
+            state.tabs[idx].blocks = move blks
+            return
+        }
+        let n = out_len.to_u64()
+        let raw_bytes = buf.slice(0, n)
+        let body_text = std.text.from_utf8(raw_bytes) ?? ""
+        let parsed = parse_html_document(body_text, fetch_url)
+        let _layout = compute_layout(parsed.blocks, 1280, 40)
+        state.tabs[idx].title = "Reader: ${parsed.title}"
+        state.tabs[idx].blocks = move parsed.blocks
+        state.tabs[idx].status_text = "Pure Blood | HTTP $out_status | ${parsed.link_count} links | Shield: ${state.blocker.total_blocked()} blocked"
+        if !state.tabs[idx].is_private {
+            let now_s = (std.sys.Clock.now() / 1_000_000_000).to_i64()
+            state.data.add_history(state.tabs[idx].title, fetch_url, now_s)
+        }
         return
     }
-    let n = out_len.to_u64()
-    let raw_bytes = buf.slice(0, n)
-    let body_text = std.text.from_utf8(raw_bytes) ?? ""
-    let parsed = parse_html_document(body_text, fetch_url)
-    let _layout = compute_layout(parsed.blocks, 1280, 40)
-    state.tabs[idx].title = parsed.title.clone()
-    state.tabs[idx].blocks = move parsed.blocks
-    state.tabs[idx].status_text = "Pure Blood | HTTP $out_status | ${parsed.link_count} links | Shield: ${state.blocker.total_blocked()} blocked"
+
+    // Live WebView2 rendering for http:// and https:// (YouTube, Wikipedia, GitHub, Google, etc.)
+    state.tabs[idx].title = extract_host(cleaned)
+    state.tabs[idx].status_text = "Loading $cleaned..."
+    state.tabs[idx].blocks = []
     if !state.tabs[idx].is_private {
         let now_s = (std.sys.Clock.now() / 1_000_000_000).to_i64()
-        state.data.add_history(state.tabs[idx].title, fetch_url, now_s)
+        state.data.add_history(state.tabs[idx].title, cleaned, now_s)
     }
 }
 

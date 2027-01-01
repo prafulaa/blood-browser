@@ -161,7 +161,7 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             SelectObject(hdc, g_font_sm);
             SetTextColor(hdc, RGB(154, 160, 166));
             RECT rs = {28, 68, rc.right - 28, 92};
-            DrawTextW(hdc, L"Zero Ads  |  Zero Trackers  |  Zero Chromium  |  v1.0.0", -1, &rs, DT_LEFT | DT_SINGLELINE);
+            DrawTextW(hdc, L"Zero Ads  |  Zero Trackers  |  Blood Core + WebView2  |  v1.0.0", -1, &rs, DT_LEFT | DT_SINGLELINE);
 
             SelectObject(hdc, g_font_ui);
             SetTextColor(hdc, g_state == 3 ? RGB(248, 113, 113) : (g_state == 2 ? RGB(52, 168, 83) : RGB(220, 224, 230)));

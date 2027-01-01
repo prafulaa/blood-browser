@@ -504,9 +504,55 @@ static HRESULT STDMETHODCALLTYPE on_env_created(void* This, HRESULT err, ICoreWe
 }
 
 static void init_webview2(WinBrowserState* st) {
-    (void)st;
-    // Pure-Blood Engine Mode: Chromium/WebView2 intentionally disabled.
-    // All HTML/CSS/Layout rendering runs directly in Blood.
+    wv_log("init_webview2: start");
+    WIN32_FIND_DATAW fd;
+    const wchar_t* base_dir = L"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\*";
+    HANDLE hFind = FindFirstFileW(base_dir, &fd);
+    wchar_t dll_path[MAX_PATH] = {0}, runtime_dir[MAX_PATH] = {0};
+    if (hFind != INVALID_HANDLE_VALUE) {
+        do {
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] >= L'0' && fd.cFileName[0] <= L'9') {
+                swprintf(runtime_dir, MAX_PATH, L"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\%s", fd.cFileName);
+                swprintf(dll_path, MAX_PATH, L"%s\\EBWebView\\x64\\EmbeddedBrowserWebView.dll", runtime_dir);
+                if (GetFileAttributesW(dll_path) != INVALID_FILE_ATTRIBUTES) break;
+                dll_path[0] = L'\0';
+            }
+        } while (FindNextFileW(hFind, &fd));
+        FindClose(hFind);
+    }
+    if (!dll_path[0]) {
+        wv_log("init_webview2: EmbeddedBrowserWebView.dll NOT FOUND");
+        return;
+    }
+    st->wv_dll = LoadLibraryExW(dll_path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!st->wv_dll) {
+        wv_log("init_webview2: LoadLibraryExW failed gle=%lu", GetLastError());
+        return;
+    }
+    PFN_CreateWebViewEnvironmentWithOptionsInternal pCreate =
+        (PFN_CreateWebViewEnvironmentWithOptionsInternal)GetProcAddress(st->wv_dll, "CreateWebViewEnvironmentWithOptionsInternal");
+    if (!pCreate) {
+        wv_log("init_webview2: GetProcAddress failed");
+        return;
+    }
+
+    wchar_t user_data[MAX_PATH] = {0};
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", user_data, MAX_PATH);
+    if (n > 0 && n < MAX_PATH - 32) {
+        wcscat_s(user_data, MAX_PATH, L"\\BloodBrowser");
+        CreateDirectoryW(user_data, NULL);
+        wcscat_s(user_data, MAX_PATH, L"\\WebView2");
+        CreateDirectoryW(user_data, NULL);
+    } else {
+        wcscpy_s(user_data, MAX_PATH, L".\\WebView2Data");
+        CreateDirectoryW(user_data, NULL);
+    }
+
+    static void* env_vtbl[4] = {(void*)com_qi, (void*)com_addref, (void*)com_release, (void*)on_env_created};
+    TabComHandler* eh = (TabComHandler*)calloc(1, sizeof(TabComHandler));
+    eh->lpVtbl = env_vtbl; eh->ref_count = 1; eh->st = st; eh->tab_id = 0;
+    HRESULT hr = pCreate(TRUE, 0, user_data, NULL, eh);
+    wv_log("init_webview2: pCreate returned hr=0x%08lx", (unsigned long)hr);
 }
 
 // ============================================================================
@@ -882,7 +928,7 @@ static void paint_browser(WinBrowserState* st, HWND hwnd) {
             cy += 50;
 
             RECT r_sub = {cx, cy, cx + center_w, cy + 24};
-            draw_text_utf8(hdc, "Zero Ads  |  Zero Trackers  |  Zero Chromium  |  100% Pure Blood Engine", r_sub, c_muted, st->font_ui, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            draw_text_utf8(hdc, "Zero Ads  |  Zero Trackers  |  Blood Core + Live Web Engine  |  reader: for Pure Blood", r_sub, c_muted, st->font_ui, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             cy += 36;
 
             RECT r_pill = {cx + 40, cy, cx + center_w - 40, cy + 42};
