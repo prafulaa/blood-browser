@@ -165,11 +165,11 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
             SelectObject(hdc, g_font_ui);
             SetTextColor(hdc, g_state == 3 ? RGB(248, 113, 113) : (g_state == 2 ? RGB(52, 168, 83) : RGB(220, 224, 230)));
-            RECT rmsg = {28, 116, rc.right - 28, 146};
+            RECT rmsg = {28, 114, rc.right - 28, 162};
             DrawTextW(hdc, g_status, -1, &rmsg, DT_LEFT | DT_WORDBREAK);
 
             // Progress bar
-            RECT rbar_bg = {28, 158, rc.right - 28, 174};
+            RECT rbar_bg = {28, 170, rc.right - 28, 184};
             HBRUSH br_bg = CreateSolidBrush(RGB(40, 44, 52));
             FillRect(hdc, &rbar_bg, br_bg); DeleteObject(br_bg);
             if (g_progress > 0) {
@@ -236,7 +236,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show) {
 
     g_hwnd = CreateWindowExW(0, L"BloodBrowserSetupWnd", L"Blood Browser Setup",
                              WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
-                             CW_USEDEFAULT, CW_USEDEFAULT, 520, 290, NULL, NULL, hInst, NULL);
+                             CW_USEDEFAULT, CW_USEDEFAULT, 520, 310, NULL, NULL, hInst, NULL);
     BOOL dark = TRUE;
     DwmSetWindowAttribute(g_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
 
